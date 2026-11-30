@@ -39,8 +39,8 @@ class ModuleClassifier {
     const isSdKeywords = /\b(sales order|order to cash|o2c|pricing procedure|condition technique|access sequence|condition record|pr00|shipping point determination|route determination|picking and packing|post goods issue|pgi|billing document|intercompany billing|credit management|partner determination|sold-to|ship-to|bill-to|payer|copy control|availability check|atp check|third party sales|make-to-order|mto sales|returns order|credit memo)\b/i.test(text);
 
     // --- EWM / WM Patterns ---
-    const isEwmTcode = /\/scwm\/|\b(lpk1|ls01n|lt01|lt03)\b/i.test(text);
-    const isEwmKeywords = /\b(ewm|warehouse task|warehouse order|staging cockpit|production material request|pmr|production supply area|psa|wave management|storage bin|storage type|handling unit|hu management|bin determination)\b/i.test(text);
+    const isEwmTcode = /\/scwm\/|\/sapapo\/|\b(lpk1|ls01n|lt01|lt03)\b/i.test(text);
+    const isEwmKeywords = /\b(ewm|warehouse product|warehouse task|warehouse order|staging cockpit|production material request|pmr|production supply area|psa|wave management|storage bin|storage type|storage section|search sequence|handling unit|hu management|bin determination|putaway|stock removal|quant|slotting|paci|srci|wocr|scuguid|packspec)\b/i.test(text);
 
     // --- PP Patterns ---
     const isPpTcode = /\b(co01|co02|co03|co11n|co15|cogi|md04|md01n|cr01|cr02|cr03|ca01|ca02|ca03|cs01|cs02|cs03|c223|opjh|opl8|opu3|opu5|opjk)\b/i.test(text);

@@ -54,19 +54,29 @@ const SAP_MODULE_KEYWORDS = [
 
 const SAP_TECHNICAL_TERMS = [
   'tcode', 't-code', 'transaction code', 'spro', 'customizing', 'img', 'bapi', 'badi',
-  'user exit', 'enhancement point', 'cif', 'qrfc', 'bgrpc', 'idoc', 'ale', 'smq1', 'smq2',
-  'slg1', 'sm21', 'se11', 'se16', 'se16n', 'se38', 'se80', 'st05', 'st22', 'su01', 'pfcg',
+  'user exit', 'enhancement point', 'cif', 'qrfc', 'bgrfc', 'idoc', 'ale', 'smq1', 'smq2',
+  'slg1', 'sm21', 'se11', 'se16', 'se16n', 'se38', 'se80', 'se93', 'st05', 'st22', 'su01', 'pfcg',
   'vbak', 'vbap', 'likp', 'lips', 'vbrk', 'vbrp', 'mara', 'marc', 'mard', 'kna1', 'lfa1',
-  'ekko', 'ekpo', 'afko', 'afpo', 'mseg', 'mkpf', 'bkpf', 'bseg', 'acdoca',
+  'ekko', 'ekpo', 'afko', 'afpo', 'resb', 'affw', 'mseg', 'mkpf', 'bkpf', 'bseg', 'acdoca', 'matdoc',
   'spl screening', 'sanctioned party list', 'scomet', 'atlas', 'aes', 'eccn',
-  'storage type', 'warehouse task', 'warehouse order', 'wave picking', 'pmr', 'delivery-based staging',
+  'storage type', 'storage bin', 'storage section', 'warehouse task', 'warehouse order', 'warehouse number',
+  'wave picking', 'wave release', 'outbound wave', 'pmr', 'delivery-based staging', 'production supply',
+  'control cycle', 'production order', 'process order', 'production version', 'planned order', 'backflush',
+  'synchronous goods receipt', 'synchronous gr', 'synchronous goods movement',
+  'party entitled to dispose', 'entitled to dispose', 'depositor', 'custodian', 'handling unit',
+  'packspec', 'packaging specification', 'posc', 'losc', 'rfui', 'stock type', 'b2', 'f2', 'q4',
+  'stock room management', 'le-wm', 'putaway', 'picking', 'packing', 'inspection lot', 'usage decision',
+  'warehouse product', 'search sequence', 'storage section indicator', 'quant', 'slotting', 'paci', 'srci',
+  'scuguid', 'ppf', 'sppfp', 'sppfca', 'ppfttrigg', 'tbtco', 'brf+', 'brfplus', 'wocr', 'stock removal',
   'condition technique', 'pricing procedure', 'access sequence', 'output determination',
-  'account determination', 'availability check', 'atp', 'transfer order', 'luw', 'goods receipt',
-  'goods issue', 'post goods issue', 'pgi', 'billing document', 'sales order', 'purchase order'
+  'account determination', 'obyc', 'availability check', 'atp', 'aatp', 'transfer order', 'luw',
+  'goods receipt', 'goods issue', 'post goods issue', 'pgi', 'billing document', 'sales order', 'purchase order',
+  'freight unit', 'freight order', 'business partner', 'cvi', 'mrp live', 'md01n', 'cogi', 'lpk1',
+  'inbound delivery', 'outbound delivery', 'kanban', 'batch split', 'serial number', 'work center'
 ];
 
-// Regex for standard SAP T-Codes and Tables
-const SAP_TCODE_REGEX = /\b(?:\/SAPSLL\/[A-Z0-9_]+|\/SCWM\/[A-Z0-9_]+|\/ISDFPS\/[A-Z0-9_]+|[A-Z]{2,4}\d{2,3}[A-Z]?)\b/i;
+// Regex for standard SAP T-Codes, Tables, and Message IDs (no \b before slash)
+const SAP_TCODE_REGEX = /(?:(?:^|[\s`"'(>])(?:\/SAPSLL\/[A-Z0-9_]+|\/SCWM\/[A-Z0-9_]+|\/SAPAPO\/[A-Z0-9_]+|\/SCDL\/[A-Z0-9_]+|\/AIF\/[A-Z0-9_]+|\/ISDFPS\/[A-Z0-9_]+)\b|\b(?:[A-Z]{2,4}\d{2,3}[A-Z]?|M[78]\d{3}|KO\d{3}|RM\d{3}|CK\d{3}|VL\d{3}|KW\d{3}|HUDIALOG\d+)\b)/i;
 
 export class IntentRouter {
   /**
@@ -99,12 +109,7 @@ export class IntentRouter {
       // AUTO Mode Routing Logic
       if (intents.includes(INTENTS.TRACKER_AUDIT)) {
         mode = 'SAP';
-      } else if (sapRelevance.isRelevant && (
-        intents.some(i => i.startsWith('SAP_')) ||
-        primaryIntent === INTENTS.SYSTEM_EXECUTION ||
-        primaryIntent === INTENTS.INTERVIEW_PREPARATION ||
-        primaryIntent === INTENTS.TROUBLESHOOTING
-      )) {
+      } else if (sapRelevance.isRelevant) {
         mode = 'SAP';
       } else if (
         intents.includes(INTENTS.DAILY_TASK) || 
@@ -120,7 +125,7 @@ export class IntentRouter {
       } else if (intents.includes(INTENTS.RESEARCH)) {
         mode = 'RESEARCH';
       } else {
-        mode = sapRelevance.isRelevant ? 'SAP' : 'GENERAL';
+        mode = 'GENERAL';
       }
     }
 
@@ -151,7 +156,7 @@ export class IntentRouter {
     }
 
     // Check for explicit user request for generic / non-SAP output
-    const isExplicitGenericRequest = /\b(?:asked generic|make it generic|want it generic|generic not|not related to (?:sap|sd|ewm|gts|mm|pp)|not related (?:sd|ewm|gts|mm|pp)|without sap|not sap)\b/i.test(prompt);
+    const isExplicitGenericRequest = /\b(?:asked generic|make it generic|want it generic|generic not|not related to (?:sap|sd|ewm|gts|mm|pp)|not related (?:sd|ewm|gts|mm|pp)|without mentioning (?:any )?sap|without (?:any )?sap|no sap(?: terms)?|non-sap|not sap)\b/i.test(prompt);
 
     // Helper to check if a specific keyword is preceded by negation words
     const isNegated = (kw) => {
@@ -218,34 +223,33 @@ export class IntentRouter {
       };
     }
 
-    // Check immediate predecessor follow-up (Turn n-1)
+    // Check immediate predecessor follow-up (Turn n-1 / n-2)
     let isFollowUpContinuation = false;
-    if (!hasDirectEvidence && history.length > 0) {
-      const lastMsg = history[history.length - 1];
-      const secondLastMsg = history.length > 1 ? history[history.length - 2] : null;
-      
-      const isShortFollowUp = prompt.split(/\s+/).length <= 8;
-      const followUpPhrases = [
-        'what about', 'why did', 'how to test', 'can you improve', 'explain that',
-        'what next', 'how do i configure', 'show me step', 'which tcode'
-      ];
-      const hasFollowUpTone = followUpPhrases.some(p => lowerPrompt.startsWith(p) || lowerPrompt.includes(p));
+    if (!hasDirectEvidence && history.length > 0 && !isGenericDailyRequest) {
+      const recentWindow = history.slice(-4);
+      const prevText = recentWindow.map(m => m?.content || m?.parts?.map(p => p.text || '').join(' ') || '').join(' ');
+      const prevWasSap =
+        SAP_CORE_KEYWORDS.some(k => new RegExp(`\\b${k.replace('/', '\\/')}\\b`, 'i').test(prevText)) ||
+        SAP_MODULE_KEYWORDS.some(k => new RegExp(`\\b${k.replace('-', '\\-')}\\b`, 'i').test(prevText)) ||
+        SAP_TCODE_REGEX.test(prevText);
 
-      // Only inherit SAP mode if immediate predecessor was explicitly an SAP topic
-      const lastContent = (lastMsg?.content || '') + ' ' + (secondLastMsg?.content || '');
-      const prevWasSap = SAP_CORE_KEYWORDS.some(k => new RegExp(`\\b${k}\\b`, 'i').test(lastContent));
+      const isFollowUpLength = prompt.split(/\s+/).length <= 16;
+      const nonSapTopicShift = /\b(?:weather|recipe|movie|cricket|football|python script|react app|javascript|personal schedule|birthday|vacation)\b/i.test(lowerPrompt);
 
-      if (isShortFollowUp && hasFollowUpTone && prevWasSap && !isGenericDailyRequest) {
+      if (prevWasSap && isFollowUpLength && !nonSapTopicShift) {
         isFollowUpContinuation = true;
       }
     }
 
-    const isRelevant = hasDirectEvidence || isFollowUpContinuation;
+    // If user attached a screenshot (e.g., SAP GUI / RFUI / Fiori error screen) without non-SAP markers, treat as SAP diagnostic
+    const hasImageAttachment = Boolean(options?.hasImages) && !isGenericDailyRequest;
+
+    const isRelevant = hasDirectEvidence || isFollowUpContinuation || hasImageAttachment;
 
     return {
       isRelevant,
       isExplicitlyPrompted: hasDirectEvidence,
-      confidence: hasDirectEvidence ? 'HIGH_CURRENT_PROMPT' : (isFollowUpContinuation ? 'MEDIUM_FOLLOWUP' : 'NONE'),
+      confidence: hasDirectEvidence ? 'HIGH_CURRENT_PROMPT' : (isFollowUpContinuation ? 'MEDIUM_FOLLOWUP' : (hasImageAttachment ? 'IMAGE_DIAGNOSTIC' : 'NONE')),
       matchedKeywords: directKeywords
     };
   }
@@ -267,19 +271,42 @@ export class IntentRouter {
       intents.push(INTENTS.TRACKER_AUDIT);
     }
 
+    // SAP-Specific Intents FIRST when SAP relevance is confirmed (avoids error text like "Calendar" triggering TASK_PLANNING)
+    if (isSap) {
+      if (q.includes('error') || q.includes('stuck') || q.includes('fail') || q.includes('dump') || q.includes('block') || q.includes('troubleshoot') || q.includes('cause')) {
+        intents.push(INTENTS.TROUBLESHOOTING);
+      }
+      if (q.includes('spro') || q.includes('config') || q.includes('customiz') || q.includes('path') || q.includes('setup')) {
+        intents.push(INTENTS.SAP_CONFIGURATION_QUERY);
+      }
+      if (q.includes('cif') || q.includes('rfc') || q.includes('integration') || q.includes('queue') || q.includes('sync')) {
+        intents.push(INTENTS.SAP_INTEGRATION_QUERY);
+      }
+      if (q.includes('flow') || q.includes('process') || q.includes('step') || q.includes('order to cash') || q.includes('screening')) {
+        intents.push(INTENTS.SAP_PROCESS_QUERY);
+      }
+      if (q.includes('table') || q.includes('field') || q.includes('bapi') || q.includes('badi') || q.includes('abap') || q.includes('tcode')) {
+        intents.push(INTENTS.SAP_TECHNICAL_QUERY);
+      }
+      if (q.includes('execute') || q.includes('run') || q.includes('release') || q.includes('post') || q.includes('cancel')) {
+        intents.push(INTENTS.SYSTEM_EXECUTION);
+      }
+    }
+
     // Daily task & planning
     if (
-      q.includes('today') || q.includes('daily task') || q.includes('what should i do') ||
-      q.includes('to-do') || q.includes('todo') || q.includes('organize my work') ||
-      q.includes('pending items') || q.includes('schedule')
+      !isSap && (
+        q.includes('today') || q.includes('daily task') || q.includes('what should i do') ||
+        q.includes('to-do') || q.includes('todo') || q.includes('organize my work') ||
+        q.includes('pending items') || q.includes('schedule')
+      )
     ) {
       intents.push(INTENTS.DAILY_TASK);
     }
 
     if (
-      q.includes('plan') || q.includes('agenda') || q.includes('calendar') ||
-      q.includes('timeline') || q.includes('milestone') || q.includes('pacing') ||
-      q.includes('roadmap')
+      /\b(?:plan my|action plan|project plan|daily plan|agenda|timeline|milestone|pacing|roadmap)\b/i.test(q) ||
+      (!isSap && /\b(?:calendar)\b/i.test(q))
     ) {
       intents.push(INTENTS.TASK_PLANNING);
     }
@@ -333,28 +360,6 @@ export class IntentRouter {
     // Follow-ups & Short clarifications
     if (prompt.split(/\s+/).length <= 4 && (q.includes('next') || q.includes('more') || q.includes('why') || q.includes('how'))) {
       intents.push(INTENTS.FOLLOW_UP);
-    }
-
-    // SAP-Specific Intents (Active only when SAP relevance is confirmed)
-    if (isSap) {
-      if (q.includes('spro') || q.includes('config') || q.includes('customiz') || q.includes('path') || q.includes('setup')) {
-        intents.push(INTENTS.SAP_CONFIGURATION_QUERY);
-      }
-      if (q.includes('cif') || q.includes('rfc') || q.includes('integration') || q.includes('queue') || q.includes('sync')) {
-        intents.push(INTENTS.SAP_INTEGRATION_QUERY);
-      }
-      if (q.includes('flow') || q.includes('process') || q.includes('step') || q.includes('order to cash') || q.includes('screening')) {
-        intents.push(INTENTS.SAP_PROCESS_QUERY);
-      }
-      if (q.includes('table') || q.includes('field') || q.includes('bapi') || q.includes('badi') || q.includes('abap') || q.includes('tcode')) {
-        intents.push(INTENTS.SAP_TECHNICAL_QUERY);
-      }
-      if (q.includes('error') || q.includes('stuck') || q.includes('fail') || q.includes('dump') || q.includes('block') || q.includes('troubleshoot')) {
-        intents.push(INTENTS.TROUBLESHOOTING);
-      }
-      if (q.includes('execute') || q.includes('run') || q.includes('release') || q.includes('post') || q.includes('cancel')) {
-        intents.push(INTENTS.SYSTEM_EXECUTION);
-      }
     }
 
     // Casual Greetings

@@ -12,23 +12,61 @@
  */
 
 const { SAP_DOMAIN_SPECIALIZATIONS } = require('./SapDomainSpecializations.js');
+const { buildTopicTableFacts } = require('./VerifiedSapObjectRegistry.js');
 
 /**
  * Synthesizes an authoritative Style 4 Natural Conversational response
  */
 function generateGroundedSapFallback(userPrompt = '', classification = {}, intentAnalysis = {}, uploadedDocs = []) {
+  if (intentAnalysis?.mode === 'DAILY_TASK') {
+    return "I encountered a temporary model capacity limit while drafting your daily task update. Please retry in a moment or break down your top 3 priorities, owners, and deadlines directly here and I will format them right away.";
+  }
+  if (intentAnalysis?.mode && intentAnalysis.mode !== 'SAP') {
+    return "The upstream AI model hit a brief capacity limit before finishing this response. Please resend your request in a moment.";
+  }
+
   const promptLower = (userPrompt || '').toLowerCase();
+
+  // Check exact verified SAP table / EWM config / PPF automation fallback first
+  const exactTableFacts = buildTopicTableFacts(userPrompt, []);
+  if (exactTableFacts) {
+    return exactTableFacts + '\n\n> [!NOTE]\n> Use `SE11` / `SE16N` for transparent tables, `SM30` for maintenance views, and `SE93` / `SPRO` for transaction codes and IMG customizing.';
+  }
   const primaryModule = classification.primaryModule || 'SAP_SD';
   const domainMeta = SAP_DOMAIN_SPECIALIZATIONS[primaryModule] || SAP_DOMAIN_SPECIALIZATIONS['SAP_SD'];
 
   // Check sub-domain topic matching
-  const isAtpTor = promptLower.includes('atp') || 
-                   promptLower.includes('availability check') || 
-                   promptLower.includes('transfer of requirements') || 
-                   promptLower.includes('tor') || 
-                   promptLower.includes('checking group') || 
-                   promptLower.includes('checking rule') || 
-                   (promptLower.includes('01') && promptLower.includes('02') && promptLower.includes('material master'));
+  const isMtoSpecialStock = promptLower.includes('special stock e') ||
+                            promptLower.includes('make-to-order') ||
+                            promptLower.includes('strategy 20') ||
+                            promptLower.includes('sales order stock') ||
+                            /\bmto\b/i.test(promptLower);
+
+  const isAtpTor = !isMtoSpecialStock && (
+                   /\batp\b/i.test(promptLower) ||
+                   promptLower.includes('availability check') ||
+                   promptLower.includes('transfer of requirements') ||
+                   /\btor\b/i.test(promptLower) ||
+                   promptLower.includes('checking group') ||
+                   promptLower.includes('checking rule') ||
+                   (promptLower.includes('01') && promptLower.includes('02') && promptLower.includes('material master'))
+  );
+
+  if (isMtoSpecialStock) {
+    return [
+      "In a **Make-to-Order (MTO)** landscape using Planning Strategy `20` (`VA01` → `MD04` → `CO01` → S/4HANA Embedded EWM), goods issues and goods receipts fail with **Special Stock `E` (Sales Order Stock)** mismatches when the sales order document/item reference on the stock quant does not align across ERP and EWM staging or putaway.",
+      "",
+      "#### End-to-End MTO Special Stock `E` Flow",
+      "1. **Sales Order (`VA01`) & Planning (`MD04`)**: Strategy `20` (`MARC-STRGR`) creates an individual customer segment in `MD04`. Converting the planned order (`CO40`/`CO01`) creates an MTO production order linked to that specific Sales Order and item.",
+      "2. **Component Staging (`/SCWM/PMR` & `/SCWM/STAGE`)**: EWM must pick unrestricted or sales-order-allocated components matching the required special-stock indicator (`E`) and sales order document/item reference. If raw components are non-valuated/plant stock while BOM or reservation expects `E` stock (via `MARC-SBDKZ` Individual/Collective indicator `1`), `/SCWM/STAGE` or confirmation backflush will reject the mismatch.",
+      "3. **Goods Receipt from Production (`CO15` / `MIGO` / `/SCWM/GRPI`)**: Finished goods must be received into EWM with Stock Category/Type mapped to Special Stock `E` and the originating Sales Order + Item owner/stock-segment (`VBELN`/`POSNR`), so outbound delivery (`VL01N` → `/SCWM/PRDO`) can pick against that exact `E` segment.",
+      "",
+      "#### Key Checks When Mismatch Errors Occur",
+      "- **Material Master (`MM03` MRP 4)**: Verify `MARC-SBDKZ` (*Individual/Collective Requirements* = `1` for dedicated MTO stock vs `2` for collective/plant stock on shared raw materials).",
+      "- **Warehouse Monitor (`/SCWM/MON`)**: Inspect Stock & Bin quants for Special Stock Indicator `E`, Sales Order number/item, and Stock Type (`F2` Unrestricted vs `Q4` Inspection).",
+      "- **Queue & Posting Audit (`SMQ2` / `SLG1` / `COGI`)**: Check `SMQ2` or `COGI` for account-assignment / special-stock mismatches between `CO01` reservation (`RESB`) and the EWM warehouse task confirmation."
+    ].join('\n');
+  }
 
   const isPricing = promptLower.includes('pricing') || 
                     promptLower.includes('condition technique') || 

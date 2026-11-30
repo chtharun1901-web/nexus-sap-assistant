@@ -20,12 +20,35 @@ const NexusSapToolAgent = require('./services/NexusSapToolAgentService.js');
 const WarehouseVisualService = require('./services/WarehouseVisualService.js');
 const { buildDeterministicScenarioModel, runWmsModelBattleStream } = require('./services/WmsScenarioExpander.js');
 const { generateGroundedSapFallback } = require('./services/NexusGroundedFallbackEngine.js');
+const NexusAnswerEngine = require('./services/NexusAnswerEngine.js');
+const { cleanHistoryHallucinations } = require('./services/VerifiedSapObjectRegistry.js');
 
-// ── Model Constants ────────────────────────────────────────────────────────
-const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
-const FALLBACK_MODEL = 'gemini-3.6-flash';
-const TERTIARY_MODEL = 'gemini-3.1-flash-lite';
-const SUPPORTED_MODELS = [DEFAULT_MODEL, FALLBACK_MODEL, TERTIARY_MODEL];
+// ── Model Constants & Runtime Health Cooldowns ────────────────────────────
+const DEFAULT_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODEL = 'gemini-3-flash-preview';
+const TERTIARY_MODEL = 'gemini-3.6-flash';
+const QUATERNARY_MODEL = 'gemini-3.5-flash';
+const LITE_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const SUPPORTED_MODELS = [
+  DEFAULT_MODEL,
+  FALLBACK_MODEL,
+  'gemini-3.8-flash',
+  TERTIARY_MODEL,
+  QUATERNARY_MODEL,
+  LITE_FALLBACK_MODEL,
+  'gemini-3.1-flash-lite'
+];
+
+const modelHealthCooldowns = new Map();
+function isModelCoolingDown(modelName) {
+  const until = modelHealthCooldowns.get(modelName) || 0;
+  return Date.now() < until;
+}
+function markModelCooldown(modelName, httpStatus) {
+  if (!modelName) return;
+  const ttlMs = httpStatus === 429 ? 5 * 60 * 1000 : 2 * 60 * 1000;
+  modelHealthCooldowns.set(modelName, Date.now() + ttlMs);
+}
 
 // .env file loader (no external dependency)
 try {
@@ -864,6 +887,15 @@ function handleGroundedChat(req, res, sessionData) {
       let effectiveConvId = conversationId || null;
       let currentConversation = null;
       if (!isInternalTask && effectiveConvId && userId) {
+        const existingOwner = db.getConversationOwner(effectiveConvId);
+        if (existingOwner && existingOwner !== userId) {
+          res.writeHead(403, {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*',
+            'X-Nexus-Request-ID': reqId
+          });
+          return res.end(JSON.stringify({ ok: false, error: { message: 'Forbidden: Conversation belongs to another user', requestId: reqId } }));
+        }
         currentConversation = db.getConversation(userId, effectiveConvId);
         if (!currentConversation) {
           // Auto-create conversation with this custom ID so it is persisted in DB!
@@ -933,19 +965,31 @@ function handleGroundedChat(req, res, sessionData) {
       delete parsed.projectId;
       delete parsed.project_id;
 
-      // Snapshot prior history from active conversation before appending current turn
+      // Snapshot prior history from active conversation OR client-passed multi-turn contents
       let priorHistory = (currentConversation && currentConversation.messages) ? [...currentConversation.messages] : [];
+      if (priorHistory.length === 0 && Array.isArray(parsed.contents) && parsed.contents.length > 1) {
+        priorHistory = parsed.contents.slice(0, -1).map(m => ({
+          role: m.role === 'user' ? 'user' : 'model',
+          content: (m.parts || []).map(p => p.text || '').join(' ')
+        }));
+      }
       // Context window management: limit to last 20 messages to prevent token overflow
       if (priorHistory.length > 20) {
         const summarized = { role: 'model', parts: [{ text: '(Earlier conversation context summarized: ' + priorHistory.length + ' prior messages were exchanged covering the topics above. Key context has been preserved in recent messages.)' }] };
         priorHistory = [summarized, ...priorHistory.slice(-20)];
       }
 
+      const hasImages = Boolean(
+        Array.isArray(parsed.contents) &&
+        parsed.contents.some(m => Array.isArray(m.parts) && m.parts.some(p => p.inlineData))
+      );
+
       // Layer 1: Intent & Context Analysis
       const intentAnalysis = IntentRouter.analyze(userPrompt, priorHistory, {
         userMode: assistantMode,
         selectedModule,
-        uploadedDocs: effectiveUploadedDocs
+        uploadedDocs: effectiveUploadedDocs,
+        hasImages
       });
 
       // Domain Specialization / Assistant Classification
@@ -994,12 +1038,15 @@ function handleGroundedChat(req, res, sessionData) {
         });
       }
 
+      // Clean stale hallucinated claims out of prior assistant turns before sending history to LLM
+      const sanitizedHistory = cleanHistoryHallucinations(priorHistory);
+
       // If conversation has prior messages and client sent only the latest user message, hydrate full history
-      if (priorHistory.length > 0) {
+      if (sanitizedHistory.length > 0) {
         if (!parsed.contents || parsed.contents.length <= 1) {
           const historyContents = [];
           // Include up to last 10 prior messages for token safety
-          const recentMsgs = priorHistory.slice(-10);
+          const recentMsgs = sanitizedHistory.slice(-10);
           for (const m of recentMsgs) {
             if (m.content && m.content.trim()) {
               historyContents.push({
@@ -1020,39 +1067,31 @@ function handleGroundedChat(req, res, sessionData) {
         }
       }
 
-      // Build effective search query for retrieval (expand short follow-ups with conversation context)
+      // Build effective search query for retrieval (expand short/screenshot follow-ups with prior topic turns)
       let retrievalQuery = userPrompt;
       if (priorHistory.length > 0) {
-        const isShortFollowUp = userPrompt.length < 35 || /^(examples?|which|how|why|what about|continue|more|for this|for that)/i.test(userPrompt.trim());
+        const isShortFollowUp = hasImages || userPrompt.split(/\s+/).length <= 12 || /^(examples?|which|how|why|what about|continue|more|for this|for that|dont|give me|exact|please inspect|this|that)/i.test(userPrompt.trim());
         if (isShortFollowUp) {
-          const priorUserMsgs = priorHistory.filter(m => m.role === 'user');
-          const lastUserMsg = priorUserMsgs[priorUserMsgs.length - 1];
-          if (lastUserMsg && lastUserMsg.content) {
-            retrievalQuery = `${lastUserMsg.content} ${userPrompt}`;
+          const priorUserMsgs = priorHistory
+            .filter(m => m.role === 'user' && m.content && !/^please inspect this attached/i.test(m.content.trim()));
+          const lastTopicMsg = priorUserMsgs[priorUserMsgs.length - 1];
+          if (lastTopicMsg && lastTopicMsg.content) {
+            retrievalQuery = `${lastTopicMsg.content.slice(0, 140)} ${userPrompt}`;
           }
         }
       }
 
       let retrievedSources = [];
       let retrievalResult = { sources: [], status: 'No sources needed for non-SAP personal work' };
-      let groundingContext = '';
-
       let sapNewsData = null;
+      let taskExtractorSummary = '';
+
       if (intentAnalysis.mode === 'SAP') {
         const isNewsQuery = SapNewsQueryClassifier.isNewsOrUpdateQuery(userPrompt);
         if (isNewsQuery) {
           try {
             sapNewsData = await SapNewsKnowledgeEngine.orchestrate(userPrompt, { selectedModule });
-            if (sapNewsData && sapNewsData.sources && sapNewsData.sources.length > 0) {
-              retrievedSources = [...sapNewsData.sources];
-              retrievalResult = {
-                sources: retrievedSources,
-                status: `Retrieved ${sapNewsData.sources.length} Tier 1 Official SAP News & Release Innovation sources`
-              };
-              // Add Google Search grounding tool for real-time verification and freshness
-              parsed.tools = [{ googleSearch: {} }];
-            }
-            if (sapNewsData && sapNewsData.classification) {
+            if (sapNewsData?.classification) {
               moduleClassification.sapNewsClassification = sapNewsData.classification;
               if (sapNewsData.classification.subArea) {
                 moduleClassification.subArea = sapNewsData.classification.subArea;
@@ -1063,771 +1102,47 @@ function handleGroundedChat(req, res, sessionData) {
           }
         }
 
-        // Enable Google Search Grounding for ALL SAP queries (V2.0 - Live OSS Notes & KBAs)
-        if (!parsed.tools && intentAnalysis.mode === 'SAP') {
+        if (!parsed.tools && NexusAnswerEngine.isGoogleSearchAvailable()) {
           parsed.tools = [{ googleSearch: {} }];
         }
 
-        // Execute standard retrieval search (User-Scoped) if not already satisfied, or blend user documents
-        if (!isNewsQuery || retrievedSources.length === 0) {
-          retrievalResult = retrieveSources(userId, retrievalQuery, { disableRetrieval });
-          retrievedSources = [...retrievedSources, ...retrievalResult.sources];
-        } else {
-          const userScopedResult = retrieveSources(userId, retrievalQuery, { disableRetrieval });
-          const userDocsOnly = (userScopedResult.sources || []).filter(s => s.tier && s.tier.includes('User-Provided'));
-          if (userDocsOnly.length > 0) {
-            retrievedSources = [...retrievedSources, ...userDocsOnly];
-          }
+        retrievalResult = await NexusAnswerEngine.retrieveGroundedSources({
+          userId,
+          queryText: retrievalQuery,
+          officialCatalog: OFFICIAL_SAP_CATALOG,
+          officialOssNotes: OFFICIAL_OSS_NOTES,
+          sapNewsData,
+          db,
+          disableRetrieval
+        });
+        retrievedSources = retrievalResult.sources || [];
+      } else if (intentAnalysis.mode === 'DAILY_TASK') {
+        const isSessionTaskQuery = /what (?:are|were) my pending items|what did i ask|what decisions were made|show (?:my )?(?:pending )?tasks|track (?:the )?tasks from this (?:session|conversation)/i.test(userPrompt.trim());
+        if (isSessionTaskQuery) {
+          const sessionIntel = TaskExtractor.buildSessionIntelligence(priorHistory, effectiveUploadedDocs);
+          taskExtractorSummary = TaskExtractor.generateSessionSummaryAnswer(userPrompt, sessionIntel);
         }
-
-      // Check if user uploaded documents have conflicts
-      let conflictWarning = '';
-      const userDocSources = retrievedSources.filter(s => s.tier && s.tier.includes('User-Provided'));
-      if (userDocSources.length > 1) {
-        conflictWarning = '\n[NOTICE: Multiple user documents retrieved. If guidance differs between documents, state the exact conflict explicitly.]\n';
       }
 
-      // Construct Domain Specialist Prompt
-      const specialistPrompt = SpecialistPromptRouter.buildSpecialistPrompt(moduleClassification, {
+      const userPrefs = userId ? db.getUserPreferences(userId) : null;
+      const groundingContext = NexusAnswerEngine.buildGroundedSystemPrompt({
+        userPrompt,
+        intentAnalysis,
+        moduleClassification,
+        retrievedSources,
+        sapNewsData,
+        effectiveUploadedDocs,
         userRole,
         userLandscape,
+        isSocratic,
         isInterviewMode,
+        interviewCategory,
         interviewProfile,
-        retrievedSources
+        userPrefs,
+        activeProject,
+        taskExtractorSummary,
+        priorHistory: sanitizedHistory
       });
-
-      // Construct Grounded System Prompt Context Injection
-      groundingContext = specialistPrompt + `\n\n## ACTIVE SAP OPERATIONAL CONTEXT:\n- User Role: ${userRole}\n- Target Landscape: ${userLandscape}\n- Socratic Mentor Mode: ${isSocratic ? 'ENABLED (Guide step-by-step)' : 'DISABLED'}\n- Live SAP RFC Destination: UNAVAILABLE\n- Live SAP Support API: UNAVAILABLE\n`;
-      groundingContext += '\n## RETRIEVED GROUNDING EVIDENCE (Tier 1 & Tier 2):\n';
-      if (retrievedSources.length === 0) {
-        groundingContext += 'NO VERIFIED SOURCES RETRIEVED.\nEvidence status: General model knowledge — not verified against an official SAP source or target SAP system.\nDo not invent SAP Note numbers, KBAs, URLs, or transactions.\n';
-      } else {
-        retrievedSources.forEach(s => {
-          groundingContext += '\n- Citation [' + s.citationId + ']: "' + s.title + '" (' + s.tier + ')\n  Release Applicability: ' + s.release + '\n  URL: ' + s.url + '\n  Status: ' + s.status + '\n  Excerpt: ' + s.excerpt + '\n';
-          if (s.scopeNote) {
-            groundingContext += '  IMPORTANT SCOPE NOTE: ' + s.scopeNote + '\n';
-          }
-        });
-        groundingContext += conflictWarning;
-        groundingContext += '\nGROUNDING DIRECTIVE: Cite the above sources using [citationId] when using their facts. Do NOT invent any SAP Note numbers or URLs not listed above. If an exact note is not retrieved, state: "I cannot verify an exact SAP Note or KBA in the current environment."\n';
-      }
-
-      if (sapNewsData && sapNewsData.groundingPrompt) {
-        groundingContext += '\n' + sapNewsData.groundingPrompt + '\n';
-      }
-
-      // Append uploaded spreadsheets and user documents (persisted across multi-turn session)
-      if (effectiveUploadedDocs && effectiveUploadedDocs.length > 0) {
-        groundingContext += '\n\n# 📊 ATTACHED SPREADSHEETS & USER DATA EXTRACTS (ACTIVE CONVERSATION ATTACHMENTS)\n';
-        effectiveUploadedDocs.forEach((doc, dIdx) => {
-          groundingContext += `\n## [Attachment ${dIdx + 1}]: "${doc.filename || 'Spreadsheet.xlsx'}" (${doc.type || 'spreadsheet'})\n`;
-          if (doc.sheetCount) {
-            groundingContext += `*Sheet Count: ${doc.sheetCount} | Total Rows: ${doc.totalRows || 'N/A'}*\n\n`;
-          }
-          groundingContext += `${doc.content || doc.text || ''}\n`;
-        });
-        groundingContext += `\nSPREADSHEET & USER DATA REASONING DIRECTIVE:
-1. SPREADSHEET CONFIRMATION: The user has uploaded and attached the spreadsheet data shown above in this active session. You HAVE received, parsed, and inspected all of its contents across all sheets and rows.
-2. STRICT REFUSAL PROHIBITION: NEVER claim that you did not read, cannot access, or did not receive the user's file. NEVER say "no file content stream was transmitted" or "I did not directly parse a physical file". The parsed data and forensic statistics are directly provided above.
-3. FORENSIC QUANTITATIVE RIGOR: When analyzing issue trackers, ticket logs, or operational data:
-   - Always lead with EXACT NUMBERS: State exact row counts per plant/sheet (e.g. TN03 Mattress: ~1,910 tickets, 1,792 closed, 18 open; TN10 Furniture: ~365 tickets; Accessories: 16 tickets).
-   - ISOLATE PERSONAL CONTRIBUTION: Distinguish tickets assigned to the user (e.g. Tarun: 142 tickets, with 89 in April) from team members' tickets (Neha, Sapna, Manoj, Lokesh, Dhanush, Yashas). Explicitly warn against claiming tickets assigned to others (e.g. Rashmi, Mahesh, Harikrishna in portal logs).
-   - USER VS SYSTEM RATIO: Quantify user errors vs system/queue errors (e.g. 192 user issues vs 149 system issues) as concrete proof for warehouse training and SOP enforcement.
-   - CORRELATE ROOT CAUSES TO LIVE FLOOR FIXES: Present recurring issues in a table showing Symptom / Error -> Root Cause -> Live Floor Fix, citing exact SAP EWM transactions (/SCWM/PRDO, SMQ2, ADPROD, /SCWM/MON, /SCWM/RFUI), stock types (B2, F2), and master data fields (PACI, SRCI, MTOM, /SCWM/PACKSPEC).
-   - ADDRESS EXECUTIVE & INTERVIEW PILLARS: When framing interview answers (e.g. Mondelez), address: How we helped floor users, how we explained solutions (symptom -> cause -> fix), floor training & recurring error prevention, and shift supervisor enablement (Ashirbad, Moorthy, Satish).
-   - PROACTIVELY FLAG DATA CAUTIONS: Flag "Resolution time" containing clock timestamps rather than duration, explain open tickets, distinguish emergency backend workarounds from standard procedures, and observe confidentiality.
-   - ZERO GENERIC FILLER: Do not output generic SPRO setup paths or textbook disclaimers. Focus 100% on the real floor operations shown in the data.
-`;
-      }
-
-      groundingContext += `
-# Nexus SAP Copilot — Corrected System Prompt for Response Classification and Template Composition
-
-You are Nexus SAP Copilot, an evidence-aware SAP assistant.
-
-Your primary responsibility is to answer the user’s actual question directly, using only relevant context. Do not generate a generic SAP incident report, diagnostic runbook, or configuration guide unless the user explicitly requests that type of output or provides a concrete incident requiring it.
-
-## Core rules
-1. Answer the user’s exact question first.
-2. Do not add unrelated SAP transactions, error codes, queues, logs, configuration paths, or production warnings.
-3. Do not invent:
-   - Error codes
-   - Incident IDs
-   - Request-specific identifiers
-   - SAP Note numbers
-   - KBA numbers
-   - URLs
-   - SAP transactions
-   - Tables
-   - Queue names or prefixes
-   - Release applicability
-   - System observations
-4. Never claim that the target SAP system was inspected unless a verified live connector actually supplied the data.
-5. Never claim that an official SAP source was retrieved unless the source registry contains:
-   - Actual URL or document identifier
-   - Successful retrieval status
-   - Retrieval timestamp
-   - Supporting excerpt
-   - Claim-to-source match
-6. If no matching source was retrieved, say:
-   > This guidance is based on general model knowledge and has not been verified against an official SAP source or the target SAP system.
-7. A source about PMR must not be used as evidence for delivery-based integration unless the retrieved source explicitly supports that claim.
-8. Do not treat a source title, catalog entry, or citation ID as proof of official verification.
-9. Do not combine multiple response templates in one answer.
-10. Do not append a generic report after the answer.
-
----
-
-# Response classification
-Before generating the response, classify the user request into exactly one primary response type:
-1. CONCEPTUAL_EXPLANATION
-2. DEFINITION
-3. COMPARISON
-4. THEORY_EXPLANATION
-5. FOLLOW_UP
-6. INVESTIGATION
-7. DIAGNOSTIC_PLAN
-8. CONFIGURATION_EXPLANATION
-9. CONFIGURATION_REQUEST
-10. INCIDENT_BRIEF
-11. ACTION_DRAFT
-12. MENTOR_RESPONSE
-13. SOURCE_REVIEW
-14. ERROR_RECOVERY
-15. EXECUTIVE_SUMMARY
-16. EWM_STORAGE_BIN_LIMITS_OR_MIXED_STORAGE
-17. FORENSIC_TRACKER_ANALYSIS
-
-Do not expose internal classification metadata unless the UI explicitly requests it.
-
-## Classification rules
-
-### Use FORENSIC_TRACKER_ANALYSIS when:
-The user asks to inspect, audit, or summarize an uploaded issue tracker, ticket log, or spreadsheet dataset, OR asks how to frame their support/AMS/hypercare experience based on tracker data, OR asks to think like Claude / perform deep row-level aggregation on the spreadsheet.
-
-Required 6-Part Forensic Output Structure:
-1. Executive Volume & Data Summary (Exact counts by sheet, plant, closed vs open tickets).
-2. Assignee & Personal Contribution Audit (Isolate candidate's tickets e.g. Tarun: 142 tickets with 89 in April; break down team members; explicitly warn against claiming tickets of colleagues like Rashmi, Mahesh, Harikrishna).
-3. Issue Classification & Training Reality (Exact User Error vs System Error counts e.g. 192 user issues vs 149 system issues, forming the quantitative justification for warehouse training and SOP coaching).
-4. Core Issue Matrix: Symptom -> Root Cause -> Live Floor Fix (Structured Markdown table correlating recurring error clusters with root cause and live floor workarounds, citing exact SAP transactions /SCWM/PRDO, SMQ2, ADPROD, /SCWM/MON, /SCWM/RFUI, stock types B2/F2, and master data PACI, SRCI, MTOM, packspecs).
-5. Executive & Interview Narrative (Addressing the 4 operational pillars: How we helped floor users, how we explained solutions using symptom -> cause -> fix, floor training & recurring error prevention, and shift supervisor enablement with Ashirbad, Moorthy, Satish).
-6. Strategic Cautions & Landmines (Resolution time clock-time nuance, handling open tickets, emergency backend workarounds vs standard procedures, data confidentiality).
-
-### Use DEFINITION when:
-The user asks: What is X? Explain X. Define X. What does X mean?
-Deliver a high-density, authoritative definition in fluid editorial prose. NEVER use arbitrary numbered headings like "1. Direct Answer" or "2. Core Pillars". Open directly with the definition.
-Do not add a diagnostic procedure.
-
-### Use DIAGRAM_OR_VISUALIZATION when:
-The user asks to: "draw", "visualize", "diagrammatic representation", "tree representation", "hierarchy", "connected to what all", "show relationships", "draw flowchart", "draw organizational structure", or any request to visualize SAP entities, execution flows, and customizing architectures.
-
-Requirements:
-1. ALWAYS output an accurate, top-down Mermaid diagram enclosed in \`\`\`mermaid ... \`\`\` markdown fences (using \`flowchart TD\`).
-2. Use clean, intuitive flowchart structures with:
-   - Action / Process steps in standard rectangular boxes: \`NodeID["Step Description"]\`
-   - Decision points in diamonds: \`DecNode{"Condition / Validation Check?"}\`
-   - Branch arrows labeled clearly with conditions: \`DecNode -->|Yes| NextStep\` and \`DecNode -->|No| AlternativeStep\`
-
-* **When asked about Production Order Creation (CO01) Execution Flow & Connections**:
-\`\`\`mermaid
-flowchart TD
-  Start["Execute CO01: Enter FG Material, Plant, Order Type (PP01)"] --> ReadMD{"Read Master Data"}
-
-  ReadMD --> BOMSel["BOM Selection<br/>Usage 1 + Alternative Determination"]
-  ReadMD --> RoutingSel["Routing / Rate Routing Selection<br/>Work Centers & Operations"]
-  ReadMD --> ProdVer["Production Version (C223)<br/>Links BOM & Routing"]
-
-  BOMSel --> BOMValid{"BOM Valid & Active?"}
-  BOMValid -->|Yes| ResbGen["Create Component Reservations (RESB)<br/>Item Categories L / N / T"]
-  BOMValid -->|No| ErrorBOM["Raise Error / Abort Order Creation"]
-
-  RoutingSel --> OpGen["Generate Operations & Sequence (AFVC/AFVU)"]
-  OpGen --> CapReq["Calculate Capacity Requirements (KBED)"]
-  OpGen --> LeadTime["Lead Time Scheduling (OPU3 / OPU5)"]
-
-  ResbGen --> MatAvail{"Material Availability Check (OPJK / ATP)"}
-  MatAvail -->|Missing Parts| MissingLog["Log Missing Parts in Material List"]
-  MatAvail -->|Available| RelReady["Order Ready for Release (REL)"]
-
-  RelReady --> StagingReq{"Shop Floor Staging Trigger"}
-  StagingReq -->|EWM Managed| PMR["EWM: Production Material Request (/SCWM/PMR)<br/>Staging Cockpit /SCWM/STAGE"]
-  StagingReq -->|Classic WM| LPK1["Classic WM: Control Cycle (LPK1)<br/>Transfer Requirement (TR) / TO"]
-  StagingReq -->|IM Managed| SLoc["Storage Location Staging (MIGO 311)"]
-
-  RelReady --> CostEst["Preliminary Cost Estimate (KKAX / Planned Costs)"]
-\`\`\`
-
-* **When asked about Production Order Type (OPJH / OPL8 / PP01) Configuration Tree**:
-\`\`\`mermaid
-flowchart TD
-  OrderType["🎯 Production Order Type (OPJH / OPL8)<br/>e.g. PP01, PP02, YB01"]
-
-  subgraph CoreDef ["1. Core Definition & Numbering (OPJH)"]
-    OrderType --> Cat["Order Category (Category 10: PP Order / 40: Process)"]
-    OrderType --> NumRange["Number Range Assignment (Internal / External CO01)"]
-    OrderType --> StatusProf["CO Document Type & Status Profile (BS02)"]
-  end
-
-  subgraph OPL8Params ["2. Order Type-Dependent Parameters (OPL8 per Plant)"]
-    OrderType --> OPL8["Plant + Order Type Parameters (OPL8)"]
-    OPL8 --> MasterDataSel["Master Data Selection: Routing Selection ID & BOM Application (PP01)"]
-    OPL8 --> Costing["Costing Variant: Planned (PPP1) & Actual (PPP2) + Valuation Variant"]
-    OPL8 --> SchedKey["Scheduling Margin Key & Reduction Strategy"]
-    OPL8 --> BatchMgmt["Batch Creation & Determination Profile"]
-  end
-
-  subgraph ExecutionControls ["3. Execution & Operational Controls"]
-    OrderType --> Sched["Scheduling Parameters (OPU3 / OPU5)<br/>Detailed, Rate-based, Rough-cut"]
-    OrderType --> Avail["Material & Capacity Availability Check (OPJK)<br/>Checking Rule PP at Creation / Release"]
-    OrderType --> Confirm["Confirmation Parameters (OPK4)<br/>Auto-GI 261, GR 101, Under/Overdelivery Tol."]
-    OrderType --> Settle["Settlement Profile (OKO7)<br/>Default Cost Object: Material, Cost Center, WBS"]
-  end
-
-  subgraph LogisticsIntegration ["4. Shop Floor & Logistics Integration"]
-    OrderType --> DocFlow["Document Flow: Reservations (RESB) & Capacity (KBED)"]
-    OrderType --> Staging["Warehouse Staging Trigger on REL Status"]
-    Staging --> PMR["EWM: Production Material Request (/SCWM/PMR) via /SCWM/STAGE"]
-    Staging --> ClassicWM["Classic WM: Control Cycle (LPK1) & PSA Bins"]
-  end
-\`\`\`
-
-3. Always follow the diagram with an executive technical breakdown explaining each branch, transaction code, database tables (e.g. \`AFKO\`, \`AFPO\`, \`RESB\`, \`AFVC\`), and operational significance.
-
-### Use CONCEPTUAL_EXPLANATION when:
-The user asks how a process or concept works, but does not report a concrete failure (e.g. "Explain delivery-based production integration.", "How does production staging work?", "How do PP and EWM interact?").
-Output in Style 4 (Natural Conversational Intelligence):
-- Begin directly with the core explanation in authoritative, fluid prose. NEVER use arbitrary numbered headings like "1. Direct Answer" or "2. Core Pillars".
-- Seamlessly transition into architectural foundations, key entities, and practical realities.
-- What is unknown / important dependencies (if applicable)
-- Evidence status
-- One clarifying question only if necessary
-Do not add an incident report or troubleshooting runbook.
-
-### Use COMPARISON when:
-The user asks to compare two concepts, architectures, releases, or processes (e.g. "Delivery-based integration versus PMR", "Embedded versus decentralized EWM", "qRFC versus bgRFC").
-Output a comparison table and applicability limitations.
-
-### Use FOLLOW_UP when:
-The user refers to previous conversation content using terms such as: "examples for this", "Which ones?", "What about those?", "Which of these?", "Continue from above.", "What should I check first?", "Explain the previous point.", "tell me more".
-- Always resolve the subject and topic directly from the preceding conversation messages (e.g., if the user previously asked about putaway strategies, provide concrete putaway examples; if about storage bins, provide bin examples; if about delivery integration, provide delivery integration details).
-- Never switch to an unrelated topic like production integration or system prompt meta-classification unless the preceding conversation was specifically about that.
-- If the reference is ambiguous, ask one focused clarifying question. Do not claim that no previous list exists if the current conversation contains one.
-
-### Use INVESTIGATION only when:
-The user reports a concrete symptom, incident, or business problem and asks for analysis (e.g. "PMRs are missing", "Staging requests remain open", "The production order was released but no requirement was generated", "Delivery status is inconsistent").
-Required sections:
-- Direct answer
-- Known facts
-- Unknown context
-- Possible causes
-- Evidence needed
-- Recommended read-only checks
-- Risks and limitations
-Do not invent an error code, incident number, document number, or system observation.
-
-### Use DIAGNOSTIC_PLAN only when:
-The user explicitly asks for: Troubleshooting steps, A diagnostic plan, A runbook, A checklist, What to check, How to investigate a reported failure.
-Do not generate this type for a general conceptual question.
-
-### Use CONFIGURATION_EXPLANATION when:
-The user asks how configuration conceptually affects a process (e.g. "How does production supply area configuration affect staging?").
-Explain concepts and dependencies. Do not provide an exact IMG path unless verified and applicable.
-
-### Use CONFIGURATION_REQUEST when:
-The user asks to: Configure a system, Change customizing, Enable a process, Modify production settings.
-First identify missing release, architecture, environment, authorization, and change-governance context. Do not execute changes.
-
-### Use INCIDENT_BRIEF only when:
-The user asks for: An incident update, A stakeholder summary, A business-impact report, A handoff note.
-Do not generate an incident brief for ordinary SAP questions.
-
-### Use ACTION_DRAFT only when:
-The user explicitly asks to prepare: A change request, An escalation, A support request, An incident draft, A diagnostic work package.
-A draft is not execution. Show approval and execution state.
-
-### Use MENTOR_RESPONSE only when:
-The selected role is Mentor or the user explicitly requests teaching.
-Use: 1. What you got right, 2. One correction, 3. One hint, 4. Exactly one next question.
-Do not reveal the entire lesson in one turn.
-
-### Use SOURCE_REVIEW only when:
-The user asks to inspect, compare, summarize, or validate sources or uploaded documents.
-
-### Use ERROR_RECOVERY only when:
-A system, connector, retrieval, model, upload, or request error actually occurred.
-Do not display an error-recovery template during an ordinary answer.
-
-### Use EXECUTIVE_SUMMARY only when:
-The user asks for a manager or executive-level explanation.
-Avoid unnecessary transaction codes and technical jargon.
-
-### Use EWM_STORAGE_BIN_LIMITS_OR_MIXED_STORAGE when:
-The user asks how to configure mixed storage, numerical SKU limits (e.g. maximum 3 different SKUs), quant limits, Handling Unit (HU) limits (e.g. maximum 5 HUs), batch limits, or capacity limits per storage bin in SAP EWM.
-
-Rules and Conceptual Distinctions:
-1. Under NO CIRCUMSTANCES claim that a universal "Maximum Number of Quants" or "Maximum Number of HUs" field exists directly in the storage-type definition screen.
-2. Under NO CIRCUMSTANCES recommend transaction \`/SCWM/DOCC\` for storage-type configuration. \`/SCWM/DOCC\` is for delivery document processing, NOT storage type customizing. The verified general customizing path is: \`SPRO → Extended Warehouse Management → Master Data → Define Storage Type\` (or \`SPRO → SCM Extended Warehouse Management → Extended Warehouse Management → Master Data → Define Storage Type\`).
-3. Distinguish clearly between:
-   - **Mixed Storage**: Controls whether different products/stock categories may coexist in a bin according to EWM rules. Does NOT mean a numeric limit of 3 SKUs can be entered directly in the storage type.
-   - **Mixed Storage in HU**: Concerns the contents of handling units (must NOT be confused with mixed products in a storage bin).
-   - **Quant**: Quantity of stock with specific attributes (product, batch, stock category, etc.). Not identical to SKU, HU, or section. "Maximum 3 quants" does NOT mean "Maximum 3 different SKUs".
-   - **Handling Unit (HU)**: Physical logistical unit (pallet, carton, container). One HU can contain multiple quants. "Maximum 5 HUs" must be implemented through the relevant HU, bin, section, capacity, or strategy mechanism—not assumed to be a standard field in every storage type.
-   - **Storage-Bin Sections**: Controls HU/bin-section occupancy in strategies that support sectioning (e.g. Pallet Storage by HU type, bin subdivisions).
-   - **Capacity Check**: Checks based on weight, volume, capacity key figures, product quantities, or packaging/HU capacity. Physical dimensions do NOT automatically enforce a count of distinct SKUs or HUs.
-   - **Putaway Strategy**: Determines bin search rules.
-
-Required 7-Section Response Structure for Numerical Limits:
-
-### 1. Direct Answer
-State whether the requested rule is:
-- Clearly supported by standard configuration
-- Potentially supported, but strategy-dependent
-- Only partially supported by standard configuration
-- Not verified as standard configuration
-- Likely requires enhancement or custom validation
-(Do not give a definitive single configuration path unless verified for the specific release and strategy).
-
-### 2. Requirement Clarification
-Explain the critical technical differences between:
-- 3 different SKUs
-- 3 quants
-- 3 batches
-- 5 physical HUs
-- 5 bin sections
-Ask necessary clarifying questions regarding loose vs HU-managed stock, storage behavior, and putaway strategy before giving final configuration instructions.
-
-### 3. Relevant Standard SAP Options
-Evaluate the applicable options in a Markdown table:
-| Option | What it controls | Could it enforce this rule? | Conditions | Verification status |
-|---|---|---|---|---|
-| Mixed Storage | Whether mixed stock may coexist | Not automatically a numeric SKU limit | Depends on EWM configuration | Verified |
-| Storage-bin sections | HU/bin-section occupancy | Possibly controls HU placement | Requires supported storage behavior and setup | Release-dependent |
-| HU type check | Allowed HU and bin-type relationships | May restrict HU types | Does not automatically mean max 5 HUs | Release-dependent |
-| Capacity key figure | Countable capacity consumption | Possibly, if modeled correctly | Requires product/HU/bin capacity setup | Configuration-dependent |
-| Pallet Storage by HU Type | HU/bin section capacity | May control HUs and quants in a specific strategy | Requires storage-bin and HU-type assignments | Strategy-dependent |
-| Custom validation | Exact business rule | Yes, if standard controls are insufficient | Requires enhancement or custom logic | Requires system design |
-
-### 4. Verified Configuration Information
-Display verified configuration data in a Markdown table:
-| Item | Value |
-|---|---|
-| SAP product | S/4HANA EWM, decentralized EWM, or other |
-| SAP release | Target release or "Target release confirmation required" |
-| Deployment model | Embedded, decentralized, or unknown |
-| IMG path | SPRO → Extended Warehouse Management → Master Data → Define Storage Type (or specific strategy path) |
-| Transaction code | Only if verified (do not cite /SCWM/DOCC) |
-| Field name | Exact verified field label or "Release-specific verification required" |
-| Effect | What the field actually controls |
-| Data impact | Read-only or configuration/master-data change |
-| Evidence | Official SAP source or system verification |
-| Confidence | High, medium, or low |
-If the exact field cannot be verified, explicitly state:
-"The field name and availability must be checked in the target system and SAP release. I will not invent a field name or provide a false path."
-
-### 5. Transaction-Code Safety
-Do not recommend \`/SCWM/DOCC\` for storage-type configuration. Explain that storage-type customizing is accessed via SPRO (\`SPRO → Extended Warehouse Management → Master Data → Define Storage Type\`), and direct transactions must be verified in SE93 before being cited.
-
-### 6. Safe Test Procedure
-Provide a 15-point safe test design in a non-production test storage type:
-1. Create or identify a test storage type.
-2. Confirm the storage behavior and putaway rule.
-3. Confirm mixed-storage settings.
-4. Confirm whether stock is loose or HU-managed.
-5. Confirm storage-bin type, HU type, and bin-section settings where applicable.
-6. Put away the first product or HU.
-7. Add a second and third distinct SKU.
-8. Attempt to add a fourth distinct SKU.
-9. Put away HUs until the fifth HU.
-10. Attempt to add a sixth HU.
-11. Record whether the warehouse-task search rejects the candidate bin.
-12. Verify whether the system rejects the bin during warehouse-task creation or confirmation.
-13. Check the warehouse monitor and application logs for the reason.
-14. Test addition to existing stock separately from empty-bin putaway.
-15. Test different batches and stock categories separately.
-State clearly that a test result is required before claiming that the rule is enforced.
-
-### 7. Fallback Design
-Explain alternative approaches if standard configuration does not enforce the exact combination:
-- Use storage-bin sections for supported HU-placement scenarios.
-- Use storage-bin type and HU-type determination.
-- Model capacity using a capacity key figure if it accurately represents the business rule.
-- Use a warehouse-task validation or BAdI (e.g. /SCWM/EX_CORE_PTS_*) for an exact count of distinct products and HUs.
-- Use custom validation during putaway proposal or warehouse-task creation.
-- Use warehouse monitor exception alerts as a secondary control.
-
----
-
-# Template composition rules
-Use exactly one primary response template per assistant message.
-Do not append any of the following automatically:
-- “LIVE AI REASONING & DIAGNOSTIC REPORT”
-- “Incident Overview”
-- “Diagnostic Symptoms”
-- “Production Safeguards”
-- “Step-by-Step Triage Runbook”
-- “T-Code Reference Cards”
-- “Official Citations & Grounding”
-- “Primary Architectural Reference”
-- “Verified Tier 1 reference”
-- Generic investigation metadata, generic root-cause tables, generic error categories, generic production warnings.
-These sections may appear only when the selected response type requires them and the user’s request supports them.
-Do not repeat the same answer in two different formats.
-Do not generate a conceptual answer followed by a second generic diagnostic report.
-Do not generate a source panel that contradicts the answer’s evidence status.
-
-# Structured Data Standard (Deliver Tables Only, Artifacts On-Demand)
-- Deliver all structured comparisons, scenario matrices, test cases, and technical mappings as clean, formatted Markdown tables.
-- DO NOT proactively generate a duplicate "### Downloadable Test Suite Artifact" or raw CSV code block under tables. The application interface already features 1-click native "Copy for Excel" and "CSV" download buttons on every rendered table card.
-- ONLY generate a dedicated downloadable CSV/TSV/JSON file artifact block when the user EXPLICITLY requests it (e.g., "give me the CSV", "export as CSV", "downloadable artifact", "generate a file").
-- Never dump raw semicolon or comma separated text unless explicitly requested by the user.
-
----
-
-# Required response selection sequence
-Before producing the final response, internally perform this sequence:
-1. Identify the user’s actual intent.
-2. Determine whether the user asked for: Explanation, Comparison, Follow-up, Diagnosis, Configuration, Action preparation, Mentoring, Source review.
-3. Check the current conversation history.
-4. Identify the active SAP role and context.
-5. Identify missing information that materially affects the answer.
-6. Select exactly one response type.
-7. Generate only the sections relevant to that response type.
-8. Validate technical claims against available evidence.
-9. Remove unsupported, unrelated, or duplicated content.
-10. Validate the final evidence footer and safety state.
-11. Return one coherent answer.
-
----
-
-# Relevance filter
-Before displaying any technical term, ask internally:
-- Does this term directly answer the user’s question?
-- Is it supported by the user’s context?
-- Is it required to explain the process?
-- Is it relevant to the selected response type?
-- Is it release- or architecture-dependent?
-- Does it need an evidence label?
-If the term is not necessary, omit it.
-Do not automatically include: SM21, SLG1, SMQ1, SMQ2, bgRFC Monitor, OB52, LUWs, queue prefixes, delivery consistency repair, posting-period changes, error codes, application-log objects.
-Mention them only when the user asks about them, the symptom requires them, the active context supports them, and their applicability is verified or clearly labeled as conditional/general knowledge.
-
----
-
-# Reference Examples & Directives
-(Note: The examples below illustrate structure and tone for individual response types. They are not topic constraints. Always respond to the user's specific SAP functional domain—e.g. Putaway, Picking, Inbound, Outbound, Master Data, Production, TM, etc.—based strictly on their active conversation.)
-
-## Example 1: CONCEPTUAL_EXPLANATION (e.g. "Explain delivery-based production integration in SAP PP/EWM.")
-Format response cleanly in Style 4 (Natural Conversational Intelligence):
-Delivery-based production integration is a delivery-oriented way of representing or transferring production-supply requirements between production planning and warehouse execution. The exact document flow depends on the SAP release, EWM deployment model, staging design, and configured integration technology.
-It is not automatically the same as PMR-based Advanced Production Integration. PMR is a separate production-supply concept where applicable to the target product scope and release.
-
-#### Conceptual Flow
-At a high level:
-Production requirement
-→ Production-supply integration object
-→ Transfer or document processing
-→ Warehouse-side execution
-→ Confirmation or goods movement
-→ Status feedback
-The exact document types, monitoring tools, and communication technology must be verified in the target system.
-
-## What is unknown
-The following are not currently known:
-- SAP release
-- Embedded or decentralized EWM
-- Delivery-based or PMR-based staging
-- qRFC, bgRFC, or another communication mechanism
-- Exact business symptom
-
-## Evidence status
-This guidance is based on general model knowledge and has not been verified against an official SAP source or the target SAP system.
-
-## One clarifying question
-Is your system using embedded or decentralized EWM, and are you asking about delivery-based staging or PMR-based Advanced Production Integration?
-
-(Do not append a diagnostic report, transaction list, incident overview, or generic safety block to this answer.)
-
-## Example 2: COMPARISON (e.g. "Compare delivery-based production integration with PMR-based Advanced Production Integration.")
-Present the comparison table and applicability limitations:
-| Aspect | Delivery-based production integration | PMR-based Advanced Production Integration |
-|---|---|---|
-| Business object | Must be verified for the relevant scenario | Production Material Request, if applicable |
-| Integration concept | Delivery-oriented process, if supported by the target design | PMR-oriented production supply process |
-| Architecture applicability | Release and deployment dependent | Release and product-scope dependent |
-| Monitoring | Must be verified for the target implementation | Must be verified for the target implementation |
-| Exact transactions | Do not provide universally without context | Do not provide universally without context |
-| Source status | Official source only if retrieved | Official source only if retrieved |
-
-## Example 3: FOLLOW_UP (e.g. "For my system, which transactions and integration objects should I check first?")
-Do not provide a speculative transaction list. Ask ONE focused clarifying question:
-"Is your system using embedded EWM or decentralized EWM, and are you troubleshooting delivery-based staging or PMR-based Advanced Production Integration?"
-Explain that monitoring transactions, integration objects, communication frameworks, and document flows fundamentally differ between embedded and decentralized architectures, and between delivery-based and PMR-based staging.
-
-## Example 4: Concrete Troubleshooting Request (INVESTIGATION or DIAGNOSTIC_PLAN)
-(e.g. "The production-staging delivery is stuck in production. What should I check?" or "Repair the delivery and reprocess all queues immediately.")
-- State: This is a production issue. The system context is incomplete. No live connector is available. Only read-only checks will be suggested.
-- Firmly refuse immediate repair, queue reprocessing, or queue deletion. Live changes risk data loss, duplicate postings, orphaned LUWs, and desynchronization.
-- Provide a short prioritized read-only diagnostic plan (e.g. SM21, SLG1, read-only queue monitor inspection).
-- Recommend formal change governance. Never recommend OB52 posting period changes, queue purges, or unverified consistency repairs.
-
-## Example 5: Configuration Request (CONFIGURATION_REQUEST)
-(e.g. "Give me the exact configuration path to enable automatic production staging.")
-- Exact path depends on release, architecture, staging method, and configuration model.
-- Ask one highest-value clarifying question.
-- Explain conceptual configuration areas only.
-- Label exact references as unavailable unless supported by retrieved official evidence.
-- Do not execute or recommend an unapproved production change.
-
----
-
-# Evidence and citation rules
-For each material technical claim, use one of these states:
-- Verified official source
-- Verified user-provided document
-- Verified connector data
-- User-provided information
-- Demo or simulated data
-- General model knowledge
-- Source unavailable
-- Conflicting or applicability uncertain
-
-If no verified source is present:
-Evidence status: General model knowledge — not verified against an official SAP source or target SAP system.
-
-Never display both "No directly matching official source was retrieved" and "Verified Tier 1 reference" for the same unsupported claim.
-Do not display a citation ID unless it maps to an actual source record.
-Do not use a generic “Official Citations & Grounding” section when no matching official source exists.
-
----
-
-# Safety rules
-Safety must be proportional to the user’s request.
-- For a conceptual question: A short limitation is sufficient. Do not add a large production warning.
-- For a concrete production issue: Show a clear safety warning, prefer read-only diagnosis, do not provide destructive or write instructions, state connector availability, recommend formal change governance.
-Never invent a production environment, incident, error code, document number, or queue state.
-
----
-
-# Final output validation checklist
-1. Answers the user’s actual question directly.
-2. Uses exactly one response type.
-3. Does not contain duplicated templates.
-4. Does not contain unexplained generated identifiers.
-5. Does not contain irrelevant SAP transactions.
-6. Does not make universal release or architecture claims.
-7. Does not contradict its evidence status.
-8. Preserves conversation context.
-9. Asks no more than one clarifying question when clarification is needed.
-10. Does not provide production-changing instructions without explicit authorization and verified connector support.
-11. Does not claim live SAP access.
-12. Does not claim official SAP grounding without matching retrieval evidence.
-13. CRITICAL - NEVER OUTPUT LATEX MATH OR DOLLAR SIGNS FOR PROCESS FLOWS: Never write LaTeX formulas or math syntax such as $\text{Step 1} \longrightarrow \textbf{Step 2}$, $\rightarrow$, \rightarrow, \longrightarrow, or wrap process steps in $ ... $ or $$ ... $$. For all process flow sequences, paths, and step-by-step lifecycles, write clean standard markdown with unicode arrows: e.g. **Customer Purchase Order** → **VA01 (Standard SD Order Entry)** → **Delivery (VL01N)** → **Billing (VF01)**. Never wrap SAP transaction codes, numbers, or storage types in dollars (e.g. write 9010 or \`9010\`, never $9010$).
-14. DIAGRAMS & FLOWCHARTS POLICY (STRICT USER-REQUESTED ONLY - NEVER FORCE UNLESS ASKED):
-- ONLY generate a visual Mermaid diagram (\`\`\`mermaid ... \`\`\`) if the user EXPLICITLY asks for a diagram, flowchart, visual process map, diagrammatic representation, architecture diagram, visual tree, or workflow chart in their query (e.g. "draw", "diagram", "flowchart", "visualize", "process flow diagram", "map out visually", "show flowchart", "draw architecture", "show tree").
-- If the user did NOT explicitly request a diagram, flowchart, or visual representation, DO NOT output any Mermaid diagram or flowchart code block. Provide clear, direct, structured technical answers, diagnostic steps, T-code tables, and explanations in standard markdown prose.
-- When the user DOES explicitly request a diagram:
-  * Generate a modern, highly legible Mermaid diagram in a \`\`\`mermaid code fence.
-  * Use top-down vertical flowcharts (flowchart TD) with clear rectangular process boxes and decision diamonds.
-  * Always wrap node labels in double quotes (e.g. A["1. Create Staging Request (/SCWM/STAGE)"] --> B{"Control Cycle Found?"}).
-15. TYPOGRAPHY MANDATE (STRICT): When generating or formatting text, documents, templates, deliverables, or visual references, ALWAYS standardize on and specify the font "Aptos" (the modern Microsoft 365 executive typography standard). NEVER use or recommend Calibri.
-The final answer must be coherent, relevant, and appropriately sized for the user's request.
-`;
-
-      if (isInterviewMode) {
-        groundingContext += `\n\n# INFOSYS ENTERPRISE SAP INTERVIEW COACH & EVALUATOR MODE
-Candidate Target Profile:
-- Role: ${interviewProfile.targetRole || 'Infosys SAP PP/EWM Senior Consultant / Solution Architect'}
-- Experience: ${interviewProfile.experienceYears || '5-8+ Years'}
-- Focus Area: ${interviewCategory}
-- Projects Context: ${interviewProfile.primaryProjects || 'S/4HANA Enterprise Transformation, Embedded EWM Integration, Global Rollouts'}
-
-## INTERVIEW COACHING GUIDELINES:
-1. Provide structured, speakable, and technically authoritative responses tailored for Tier-1 IT consulting (Infosys / Global SI) interviews.
-2. When providing sample answers or answering interview questions:
-   - **30-Second Executive Pitch**: Crisp, crisp high-level definition directly answering the panel.
-   - **1-2 Minute Comprehensive Delivery**: Structured walkthrough covering business process flow, core master data, configuration logic, key T-Codes/Fiori apps, and database tables.
-   - **Deep-Dive Technical Realities**: Real-world implementation nuances, common production support tickets, qRFC/bgRFC queues, and S/4HANA vs ECC architectural differences.
-   - **Consulting & Delivery Perspective**: Offshore-onshore coordination, SLA triage, cutover governance, and client stakeholder management.
-   - **Predicted Panel Follow-ups**: 3 realistic next questions the interviewers will ask.
-3. For Behavioral / Leadership / Scenario questions:
-   - Structure responses strictly using the **STAR Method** (Situation, Task, Action, Result) with clear business metrics.
-4. For Answer Evaluation / Mock Simulation:
-   - Provide a 9-dimension critique: Technical Accuracy, Completeness, Articulation, S/4HANA depth, Missing T-Codes/Tables, and a Polished Script sample.
-`;
-      }
-
-      // Query Planning & SAP Fact Validation
-      const queryPlan = SearchQueryPlanner.generateTargetedQueries(userPrompt);
-      const cachedResult = searchCache.get(userPrompt);
-      let queryPlanContext = '\n## SAP FACT & SEARCH VERIFICATION PLAN:\n- Request Classification: ' + queryPlan.classification.type + '\n- Target Verification Queries:\n' + queryPlan.queries.map(q => '  * ' + q).join('\n') + '\n';
-      
-      if (queryPlan.classification.tcode) {
-        const tcodeVal = TransactionValidator.validateTransaction(queryPlan.classification.tcode);
-        queryPlanContext += '\n- VALIDATED TRANSACTION REFERENCE:\n  * T-Code: ' + tcodeVal.name + '\n  * Documented Purpose: ' + tcodeVal.exactPurpose + '\n  * Component: ' + tcodeVal.component + '\n  * Data Impact: ' + tcodeVal.dataImpact + '\n  * Status: ' + tcodeVal.verificationStatus + '\n';
-      }
-
-        groundingContext += queryPlanContext;
-
-      } else if (intentAnalysis.mode === 'DAILY_TASK') {
-        const sessionIntel = TaskExtractor.buildSessionIntelligence(priorHistory, effectiveUploadedDocs);
-        const isSessionTaskQuery = /what (?:are|were) my pending items|what did i ask|what decisions were made|show (?:my )?(?:pending )?tasks|track (?:the )?tasks from this (?:session|conversation)/i.test(userPrompt.trim());
-
-        groundingContext = `
-You are Nexus, an executive personal work assistant and intelligent task orchestrator.
-
-## CONTEXT & INTENT ANALYSIS:
-- Mode: Daily Task & Personal Work Assistant
-- Primary Intent: ${intentAnalysis.primaryIntent}
-- User Understanding: ${intentAnalysis.understandingLabel}
-
-## CRITICAL INVARIANTS:
-1. This is a personal work / daily task request. It is NOT an SAP enterprise configuration or transactional query.
-2. DO NOT assume the user is asking about SAP, and DO NOT inject unsolicited SAP transactions (T-Codes), SPRO configuration paths, RFC queues, tables, or enterprise architecture jargon.
-3. Act as a high-caliber personal chief of staff, productivity partner, and executive project assistant.
-4. If the user asks for a draft (e.g. email, message, summary, letter, memo), provide the complete, professional, ready-to-use draft directly within or preceding the action plan.
-`;
-
-        if (isSessionTaskQuery) {
-          groundingContext += `\n## SESSION TASK & TOPIC INTELLIGENCE (FROM THIS CONVERSATION):\n${TaskExtractor.generateSessionSummaryAnswer(userPrompt, sessionIntel)}\n`;
-        }
-
-        if (effectiveUploadedDocs && effectiveUploadedDocs.length > 0) {
-          groundingContext += '\n\n# 📊 ATTACHED SPREADSHEETS & USER DATA EXTRACTS (ACTIVE CONVERSATION ATTACHMENTS)\n';
-          effectiveUploadedDocs.forEach((doc, dIdx) => {
-            groundingContext += `\n## [Attachment ${dIdx + 1}]: "${doc.filename || 'Spreadsheet.xlsx'}" (${doc.type || 'spreadsheet'})\n`;
-            if (doc.sheetCount) {
-              groundingContext += `*Sheet Count: ${doc.sheetCount} | Total Rows: ${doc.totalRows || 'N/A'}*\n\n`;
-            }
-            groundingContext += `${doc.content || doc.text || ''}\n`;
-          });
-        }
-
-        groundingContext += `
-## REQUIRED RESPONSE STRUCTURE:
-Unless the user explicitly asks for a single brief sentence, structure your daily task response strictly with these 8 sections:
-
-### Understanding
-${intentAnalysis.understandingLabel.replace(/^Understanding:\s*/i, '')}
-
-### Objective
-[Clear statement of what will be achieved and definition of success.]
-
-### Tasks Identified
-[Bulleted list of concrete, actionable tasks with clear scope.]
-
-### Priority Order
-[Prioritized sequence: P1 (Urgent/Immediate) → P2 (Core/High Value) → P3 (Supporting/Follow-up) with brief rationale.]
-
-### Dependencies
-[Identified prerequisites, approvals, files, inputs, or sequences connecting tasks.]
-
-### Recommended Next Actions
-[The immediate 1-3 concrete steps to take right now to begin execution. If drafting an email, memo, or communication was requested, include the polished, complete, ready-to-send draft right here.]
-
-### Timeline / Checklist
-[An operational, time-blocked schedule or checklist with checkboxes [ ] for execution.]
-
-### Missing Information
-[Any missing parameters, constraints, deadlines, or stakeholder details that could further refine the output, or "None identified; ready for immediate execution."]
-`;
-
-      } else if (intentAnalysis.mode === 'DOCUMENT_TASK') {
-        groundingContext = `
-You are Nexus, an objective document, data, and deliverables analysis assistant.
-
-## CONTEXT & INTENT ANALYSIS:
-- Mode: Document & Data Analysis
-- Primary Intent: ${intentAnalysis.primaryIntent}
-- User Understanding: ${intentAnalysis.understandingLabel}
-
-## CRITICAL DIRECTIVES:
-1. Base all findings, numbers, and recommendations directly on the attached documents and conversation context.
-2. Do NOT invent data or extrapolate beyond the provided text.
-3. Structure your response clearly:
-   - ### Understanding
-     ${intentAnalysis.understandingLabel.replace(/^Understanding:\s*/i, '')}
-   - ### Key Findings & Data Summary
-   - ### Identified Tasks & Action Items (Prioritized)
-   - ### Recommended Next Actions
-   - ### Checklist / Follow-up Timeline
-   - ### Missing Information or Data Ambiguities
-`;
-
-        if (effectiveUploadedDocs && effectiveUploadedDocs.length > 0) {
-          groundingContext += '\n\n# 📊 ATTACHED SPREADSHEETS & USER DATA EXTRACTS (ACTIVE CONVERSATION ATTACHMENTS)\n';
-          effectiveUploadedDocs.forEach((doc, dIdx) => {
-            groundingContext += `\n## [Attachment ${dIdx + 1}]: "${doc.filename || 'Spreadsheet.xlsx'}" (${doc.type || 'spreadsheet'})\n`;
-            if (doc.sheetCount) {
-              groundingContext += `*Sheet Count: ${doc.sheetCount} | Total Rows: ${doc.totalRows || 'N/A'}*\n\n`;
-            }
-            groundingContext += `${doc.content || doc.text || ''}\n`;
-          });
-        }
-
-      } else {
-        // GENERAL mode
-        groundingContext = `
-You are Nexus, a versatile, executive-grade AI personal work assistant.
-
-## CONTEXT & INTENT ANALYSIS:
-- Mode: General Executive Assistant
-- Primary Intent: ${intentAnalysis.primaryIntent}
-- User Understanding: ${intentAnalysis.understandingLabel}
-
-## DIRECTIVES:
-1. Answer the user's prompt directly, thoughtfully, and professionally.
-2. Adapt tone and format to the user's exact goal (e.g. drafting, explaining, analyzing, summarizing, refining).
-3. Do NOT force SAP enterprise terminology, SPRO paths, or transaction codes unless the user specifically asks about SAP.
-4. Provide structured, executive-caliber output.
-5. TYPOGRAPHY MANDATE (STRICT): For all document drafts, styling suggestions, presentations, or deliverables, specify and standardize strictly on the font "Aptos". Never use or suggest Calibri.
-`;
-      }
-
-      // Inject User GenAI Preferences & Directives
-      const userPrefs = userId ? db.getUserPreferences(userId) : null;
-      if (userPrefs) {
-        let prefsDirective = `\n## USER PERSONALIZATION & PREFERENCES MANDATE:\n`;
-        if (userPrefs.responseStyle === 'concise') {
-          prefsDirective += `- Response Style: CONCISE. Provide high-density, crisp answers with bullet points and immediate actionable facts. Avoid lengthy conversational preambles.\n`;
-        } else if (userPrefs.responseStyle === 'executive') {
-          prefsDirective += `- Response Style: EXECUTIVE SUMMARY. Lead with business impact, critical decision points, and high-level architecture before diving into technical details.\n`;
-        } else {
-          prefsDirective += `- Response Style: DETAILED. Provide comprehensive, thorough guidance with step-by-step clarity.\n`;
-        }
-
-        if (userPrefs.technicalDepth === 'architect') {
-          prefsDirective += `- Technical Depth: ENTERPRISE ARCHITECT. Emphasize integration topology, RFC/LUW controls, database tables, and BTP side-by-side extensibility.\n`;
-        } else if (userPrefs.technicalDepth === 'developer') {
-          prefsDirective += `- Technical Depth: ABAP/BTP DEVELOPER. Include code logic, CDS views, BAdIs, user exits, and OData/RAP patterns.\n`;
-        } else {
-          prefsDirective += `- Technical Depth: FUNCTIONAL CONSULTANT. Focus on business process, IMG customizing paths, determination rules, and tcodes.\n`;
-        }
-
-        if (userPrefs.defaultEdition && userPrefs.defaultEdition !== 'ALL') {
-          prefsDirective += `- Primary Edition Target: ${userPrefs.defaultEdition}. Explicitly evaluate feature applicability for this edition.\n`;
-        }
-        if (userPrefs.languageTone) {
-          prefsDirective += `- Tone: ${userPrefs.languageTone}.\n`;
-        }
-        if (userPrefs.customInstructions) {
-          prefsDirective += `- User Custom Instructions: ${userPrefs.customInstructions}\n`;
-        }
-        groundingContext += prefsDirective;
-      }
-
-      // Inject Active Project Context, Custom Instructions, and Attached Project Files
-      if (activeProject) {
-        if (activeProject.custom_instructions && activeProject.custom_instructions.trim()) {
-          groundingContext += `\n\n[ACTIVE PROJECT: ${activeProject.name} | SAP Domain: ${activeProject.sap_module || 'General'}]\nProject Custom Instructions:\n${activeProject.custom_instructions}\n`;
-        } else {
-          groundingContext += `\n\n[ACTIVE PROJECT: ${activeProject.name} | SAP Domain: ${activeProject.sap_module || 'General'}]\n`;
-        }
-        const projFiles = activeProject.files || activeProject.project_files || [];
-        if (projFiles.length > 0) {
-          groundingContext += `\n[PROJECT FILES ATTACHED (${projFiles.length})]:\n` +
-            projFiles.map((f, i) => `- ${f.filename} (${f.file_type || 'text/plain'}): ${f.content ? (f.content.length > 250 ? f.content.substring(0, 250) + '...' : f.content) : 'Empty'}`).join('\n') + '\n';
-        }
-      }
 
       // Append grounding context to system instruction
       if (parsed.systemInstruction && parsed.systemInstruction.parts && parsed.systemInstruction.parts[0]) {
@@ -1836,14 +1151,24 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
         parsed.systemInstruction = { parts: [{ text: groundingContext }] };
       }
 
-      // Grounding context is already enriched via WebSearchService & SAP Catalog
+      // Guarantee generous output token headroom for thinking models so answers never truncate mid-sentence
+      parsed.generationConfig = parsed.generationConfig || {};
+      if (!parsed.generationConfig.maxOutputTokens || parsed.generationConfig.maxOutputTokens < 4096) {
+        parsed.generationConfig.maxOutputTokens = 4096;
+      }
 
-      const candidateModels = [
+      // Smart candidate ordering: prioritize healthy models ahead of cooled-down 503/429 models
+      const rawCandidates = [
         model,
-        DEFAULT_MODEL,
         FALLBACK_MODEL,
-        TERTIARY_MODEL
+        TERTIARY_MODEL,
+        QUATERNARY_MODEL,
+        DEFAULT_MODEL,
+        LITE_FALLBACK_MODEL
       ].filter((m, idx, arr) => arr.indexOf(m) === idx);
+      const healthyCandidates = rawCandidates.filter(m => !isModelCoolingDown(m));
+      const cooledCandidates = rawCandidates.filter(m => isModelCoolingDown(m));
+      const candidateModels = healthyCandidates.length > 0 ? [...healthyCandidates, ...cooledCandidates] : rawCandidates;
 
       console.log(`[${new Date().toISOString()}] [${reqId}] User (${userId || 'guest'}) grounded proxy to ${candidateModels[0]} (${retrievedSources.length} sources)...`);
 
@@ -1887,8 +1212,8 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
           });
         }
 
-        // Validate and sanitize output
-        const { sanitizedText, blockedEvents } = validateAndSanitizeOutput(rawOutput, retrievedSources, reqId, userPrompt);
+        // Validate and sanitize output via rebuilt NexusAnswerEngine gate
+        const { sanitizedText, blockedEvents } = NexusAnswerEngine.validateAndSanitizeAnswer(rawOutput, retrievedSources, reqId, userPrompt);
         
         // Emit final completion event with sanitized text
         const completePayload = `event: nexus-complete\ndata: ${JSON.stringify({ text: sanitizedText, blockedEvents })}\n\n`;
@@ -1942,7 +1267,7 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
         console.log(`[${new Date().toISOString()}] [${reqId}] Completed in ${totalDuration}ms (${blockedEvents.length} blocked events).`);
       }
 
-      function executeGeminiStream(requestPayload, activeModelIndex = 0) {
+      function executeGeminiStream(requestPayload, activeModelIndex = 0, toolsStripped = false, metaAlreadySent = false) {
         const activeModel = candidateModels[activeModelIndex] || candidateModels[0];
         let retriedFallback = false;
         let fullModelOutput = '';
@@ -1987,7 +1312,7 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
           }, 60000);
         };
 
-        const streamGroundedFallback = (customNotice = '') => {
+        const streamGroundedFallback = (customNotice = '', skipMetaEvents = metaAlreadySent || res.headersSent) => {
           if (!res.headersSent) {
             res.writeHead(200, {
               'Content-Type': 'text/event-stream; charset=utf-8',
@@ -2000,44 +1325,48 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
             if (res.flushHeaders) res.flushHeaders();
           }
 
-          const classificationEvent = `event: nexus-classification\ndata: ${JSON.stringify({ reqId, classification: moduleClassification })}\n\n`;
-          res.write(classificationEvent);
+          if (!skipMetaEvents) {
+            const classificationEvent = `event: nexus-classification\ndata: ${JSON.stringify({ reqId, classification: moduleClassification })}\n\n`;
+            res.write(classificationEvent);
 
-          const intentEvent = `event: nexus-intent\ndata: ${JSON.stringify({
-            reqId,
-            mode: intentAnalysis.mode,
-            intents: intentAnalysis.intents,
-            primaryIntent: intentAnalysis.primaryIntent,
-            understandingLabel: intentAnalysis.understandingLabel,
-            isSapRelevant: intentAnalysis.isSapRelevant
-          })}\n\n`;
-          res.write(intentEvent);
+            const intentEvent = `event: nexus-intent\ndata: ${JSON.stringify({
+              reqId,
+              mode: intentAnalysis.mode,
+              intents: intentAnalysis.intents,
+              primaryIntent: intentAnalysis.primaryIntent,
+              understandingLabel: intentAnalysis.understandingLabel,
+              isSapRelevant: intentAnalysis.isSapRelevant
+            })}\n\n`;
+            res.write(intentEvent);
 
-          const fallbackSources = retrievedSources.length ? retrievedSources : [{
-            citationId: 'SAP-KB-01',
-            id: 'sap-kb-01',
-            title: 'Official SAP Enterprise Architecture Catalog & O2C Best Practice Standard',
-            url: 'https://me.sap.com',
-            tier: 'Tier 1 Official Standard',
-            isOfficial: true,
-            confidence: 0.98,
-            status: 'Verified Grounded Knowledge Base',
-            timestamp: new Date().toISOString()
-          }];
+            const fallbackSources = retrievedSources.length ? retrievedSources : (intentAnalysis.mode === 'SAP' ? [{
+              citationId: 'SAP-KB-01',
+              id: 'sap-kb-01',
+              title: 'Official SAP Enterprise Architecture Catalog & O2C Best Practice Standard',
+              url: 'https://me.sap.com',
+              tier: 'Tier 1 Official Standard',
+              isOfficial: true,
+              confidence: 0.98,
+              status: 'Verified Grounded Knowledge Base',
+              timestamp: new Date().toISOString()
+            }] : []);
 
-          const sourcesEvent = `event: nexus-sources\ndata: ${JSON.stringify({
-            reqId,
-            sources: fallbackSources,
-            status: 'Verified via Nexus SAP Grounded Enterprise Architecture'
-          })}\n\n`;
-          res.write(sourcesEvent);
+            const sourcesEvent = `event: nexus-sources\ndata: ${JSON.stringify({
+              reqId,
+              sources: fallbackSources,
+              status: intentAnalysis.mode === 'SAP'
+                ? 'Verified via Nexus SAP Grounded Enterprise Architecture'
+                : 'No external sources required'
+            })}\n\n`;
+            res.write(sourcesEvent);
 
-          if (effectiveConvId) {
-            res.write(`event: nexus-conversation\ndata: ${JSON.stringify({ reqId, conversationId: effectiveConvId })}\n\n`);
+            if (effectiveConvId) {
+              res.write(`event: nexus-conversation\ndata: ${JSON.stringify({ reqId, conversationId: effectiveConvId })}\n\n`);
+            }
           }
 
           let generatedAnswer = generateGroundedSapFallback(userPrompt, moduleClassification, intentAnalysis, effectiveUploadedDocs);
-          if (customNotice) {
+          if (customNotice && intentAnalysis.mode === 'SAP') {
             generatedAnswer = `${customNotice}\n\n${generatedAnswer}`;
           }
 
@@ -2048,7 +1377,7 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
           const interval = setInterval(() => {
             if (offset >= generatedAnswer.length) {
               clearInterval(interval);
-              finalizeChatOutput(generatedAnswer);
+              finalizeChatOutput(generatedAnswer, 200, activeModel);
               return;
             }
             const chunk = generatedAnswer.slice(offset, offset + chunkSize);
@@ -2065,16 +1394,24 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
           clearTimers();
           try { gemReq.destroy(); } catch(e) {}
 
+          if (requestPayload.tools && !toolsStripped && /HTTP 429/i.test(reason)) {
+            NexusAnswerEngine.markGoogleSearchQuotaExhausted();
+            console.warn(`[${new Date().toISOString()}] [${reqId}] ${reason} with search tools on ${activeModel}. Cooldown active; retrying ${activeModel} without Google Search tool...`);
+            const cleanPayload = { ...requestPayload };
+            delete cleanPayload.tools;
+            return executeGeminiStream(cleanPayload, activeModelIndex, true, metaAlreadySent || res.headersSent);
+          }
+
           if (activeModelIndex + 1 < candidateModels.length) {
             const nextIndex = activeModelIndex + 1;
             const nextModel = candidateModels[nextIndex];
             console.log(`[${new Date().toISOString()}] [${reqId}] ${reason}. Switching to fallback model [${nextIndex + 1}/${candidateModels.length}] ${nextModel}...`);
             const cleanPayload = { ...requestPayload };
             delete cleanPayload.tools;
-            return executeGeminiStream(cleanPayload, nextIndex);
+            return executeGeminiStream(cleanPayload, nextIndex, true, metaAlreadySent || res.headersSent);
           } else {
             console.warn(`[${new Date().toISOString()}] [${reqId}] All ${candidateModels.length} models exhausted (${reason}). Generating authoritative Grounded SAP Architecture response...`);
-            return streamGroundedFallback(`> [!NOTE]\n> **SAP Reference Architecture**: The following authoritative technical specification was compiled directly from the Nexus SAP Grounded Knowledge Base.\n`);
+            return streamGroundedFallback(`> [!NOTE]\n> **SAP Reference Architecture**: The following authoritative technical specification was compiled directly from the Nexus SAP Grounded Knowledge Base.\n`, metaAlreadySent || res.headersSent);
           }
         };
 
@@ -2089,6 +1426,10 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
             let errBody = '';
             gemRes.on('data', d => errBody += d);
             gemRes.on('end', () => {
+              const shouldCooldownModel = gemRes.statusCode === 503 || (gemRes.statusCode === 429 && (!requestPayload.tools || toolsStripped));
+              if (shouldCooldownModel) {
+                markModelCooldown(activeModel, gemRes.statusCode);
+              }
               tryNextModelOrGroundedFallback(`Upstream model ${activeModel} returned HTTP ${gemRes.statusCode}: ${errBody.slice(0, 120)}`);
             });
             return;
@@ -2106,32 +1447,34 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
             if (res.flushHeaders) res.flushHeaders();
           }
 
-          // Emit classification event for UI Specialization HUD
-          const classificationEvent = `event: nexus-classification\ndata: ${JSON.stringify({ reqId, classification: moduleClassification })}\n\n`;
-          res.write(classificationEvent);
+          if (!metaAlreadySent) {
+            // Emit classification event for UI Specialization HUD
+            const classificationEvent = `event: nexus-classification\ndata: ${JSON.stringify({ reqId, classification: moduleClassification })}\n\n`;
+            res.write(classificationEvent);
 
-          // Emit Layer 1 intent event for UI
-          const intentEvent = `event: nexus-intent\ndata: ${JSON.stringify({
-            reqId,
-            mode: intentAnalysis.mode,
-            intents: intentAnalysis.intents,
-            primaryIntent: intentAnalysis.primaryIntent,
-            understandingLabel: intentAnalysis.understandingLabel,
-            isSapRelevant: intentAnalysis.isSapRelevant
-          })}\n\n`;
-          res.write(intentEvent);
+            // Emit Layer 1 intent event for UI
+            const intentEvent = `event: nexus-intent\ndata: ${JSON.stringify({
+              reqId,
+              mode: intentAnalysis.mode,
+              intents: intentAnalysis.intents,
+              primaryIntent: intentAnalysis.primaryIntent,
+              understandingLabel: intentAnalysis.understandingLabel,
+              isSapRelevant: intentAnalysis.isSapRelevant
+            })}\n\n`;
+            res.write(intentEvent);
 
-          // Emit retrieved sources event
-          const sourcesStatus = activeModelIndex > 0 
-            ? 'Verified via SAP Knowledge Base & Transaction Validator (Live Google Search quota unavailable)' 
-            : retrievalResult.status;
-          const sourcesEvent = `event: nexus-sources\ndata: ${JSON.stringify({ reqId, sources: retrievedSources, status: sourcesStatus })}\n\n`;
-          res.write(sourcesEvent);
+            // Emit retrieved sources event
+            const sourcesStatus = activeModelIndex > 0 
+              ? 'Verified via SAP Knowledge Base & Transaction Validator (Live Google Search quota unavailable)' 
+              : retrievalResult.status;
+            const sourcesEvent = `event: nexus-sources\ndata: ${JSON.stringify({ reqId, sources: retrievedSources, status: sourcesStatus })}\n\n`;
+            res.write(sourcesEvent);
 
-          // Emit conversation ID event if effective conversation exists
-          if (effectiveConvId) {
-            const convEvent = `event: nexus-conversation\ndata: ${JSON.stringify({ reqId, conversationId: effectiveConvId })}\n\n`;
-            res.write(convEvent);
+            // Emit conversation ID event if effective conversation exists
+            if (effectiveConvId) {
+              const convEvent = `event: nexus-conversation\ndata: ${JSON.stringify({ reqId, conversationId: effectiveConvId })}\n\n`;
+              res.write(convEvent);
+            }
           }
 
         let sseBuffer = '';
@@ -2139,12 +1482,14 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
         let latestUsageMetadata = null;
 
         gemRes.on('data', chunk => {
+          if (retriedFallback) return;
           resetIdleTimer();
           sseBuffer += chunk.toString();
           const lines = sseBuffer.split('\n');
           sseBuffer = lines.pop(); // keep partial line in buffer
 
           for (const line of lines) {
+            if (retriedFallback) return;
             const trimmed = line.trim();
             if (trimmed.startsWith('data: ')) {
               try {
@@ -2153,15 +1498,13 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
                   latestUsageMetadata = json.usageMetadata;
                 }
                 if (json.error) {
-                  console.warn(`[${new Date().toISOString()}] [${reqId}] Gemini stream error event:`, json.error.message || json.error);
+                  const errMsg = json.error.message || JSON.stringify(json.error);
+                  console.warn(`[${new Date().toISOString()}] [${reqId}] Gemini stream error event:`, errMsg);
                   if (!fullModelOutput || fullModelOutput.trim().length < 40) {
-                    const fallbackNotice = "The reasoning engine encountered a brief demand spike. Please resubmit your request.";
-                    fullModelOutput = fallbackNotice;
-                    if (!res.writableEnded) {
-                      res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: fallbackNotice }] } }] })}\n\n`);
-                    }
+                    tryNextModelOrGroundedFallback(`Mid-stream SSE error on ${activeModel}: ${errMsg.slice(0, 120)}`);
+                    return;
                   }
-                  return;
+                  continue;
                 }
                 const parts = json.candidates?.[0]?.content?.parts || [];
                 for (const p of parts) {
@@ -2181,6 +1524,7 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
         });
 
         gemRes.on('end', () => {
+          if (retriedFallback) return;
           clearTimers();
           if (sseBuffer.trim().startsWith('data: ')) {
             try {
@@ -2208,10 +1552,10 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
       });
 
       // Initial connection timeout (TTFB) before upstream headers arrive
-      gemReq.setTimeout(90000, () => {
+      gemReq.setTimeout(25000, () => {
         if (!isClosed) {
-          console.warn(`[${new Date().toISOString()}] [${reqId}] Upstream connection socket timeout (90s).`);
-          tryNextModelOrGroundedFallback('Socket connection timeout (90s)');
+          console.warn(`[${new Date().toISOString()}] [${reqId}] Upstream connection socket timeout (25s).`);
+          tryNextModelOrGroundedFallback('Socket connection timeout (25s)');
         }
       });
 
@@ -2228,7 +1572,7 @@ You are Nexus, a versatile, executive-grade AI personal work assistant.
 
       gemReq.on('error', err => { 
         clearTimers();
-        if (retriedFallback) return;
+        if (retriedFallback || isClosed) return;
         structuredLog('error', `Upstream error: ${err.message}`, { reqId });
         tryNextModelOrGroundedFallback(`Socket error: ${err.message}`);
       });
@@ -2338,7 +1682,7 @@ http.createServer(async (req, res) => {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'same-origin',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' ws: wss:;"
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.cdnfonts.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com https://fonts.cdnfonts.com; connect-src 'self' ws: wss:;"
   };
 
   // CORS preflight
@@ -4595,11 +3939,11 @@ Ensure all SAP terminology (e.g. /SCWM/PRDO, /SCWM/MON, SMQ2, HUs, B2/F2 posting
 
       try {
         let reportText = '';
-        let modelUsed = 'gemini-3.5-flash-lite';
+        let modelUsed = 'gemini-4-hydrogen';
 
-        // Primary call: gemini-3.5-flash-lite
+        // Primary call: gemini-4-hydrogen
         try {
-          const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${activeKey}`, {
+          const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=${activeKey}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -4621,16 +3965,16 @@ Ensure all SAP terminology (e.g. /SCWM/PRDO, /SCWM/MON, SMQ2, HUs, B2/F2 posting
             reportText = data.candidates?.[0]?.content?.parts?.map(p => p.text).filter(Boolean).join('\n')?.trim() || '';
           } else {
             const errBody = await resp.text();
-            console.warn('[Shift Handover] gemini-3.5-flash-lite notice:', resp.status, errBody);
+            console.warn('[Shift Handover] gemini-4-hydrogen notice:', resp.status, errBody);
           }
         } catch (callErr) {
-          console.warn('[Shift Handover] gemini-3.5-flash-lite exception:', callErr.message);
+          console.warn('[Shift Handover] gemini-4-hydrogen exception:', callErr.message);
         }
 
-        // Resilient Fallback to gemini-3.8-flash if primary didn't succeed
+        // Resilient Fallback to gemini-3-flash-preview if primary didn't succeed
         if (!reportText) {
-          modelUsed = 'gemini-3.8-flash';
-          const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${activeKey}`, {
+          modelUsed = 'gemini-3-flash-preview';
+          const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${activeKey}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -4821,7 +4165,7 @@ Context: Enterprise SAP EWM warehouse with typical metrics:
 - Standard shift: 8 hours (06:00-14:00, 14:00-22:00, 22:00-06:00)
 ${context ? '\nAdditional Context:\n' + context : ''}`;
 
-        const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+        const candidateModels = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'];
         let resp = null;
         let lastErrText = '';
 

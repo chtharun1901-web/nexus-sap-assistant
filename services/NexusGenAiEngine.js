@@ -13,8 +13,9 @@
 
 const { OFFICIAL_SAP_NEWS_REGISTRY } = require('./SapNewsKnowledgeEngine.js');
 
-const PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+const PRIMARY_MODEL = 'gemini-3-flash-preview';
 const FALLBACK_MODEL = 'gemini-3.6-flash';
+const TERTIARY_MODEL = 'gemini-3.5-flash-lite';
 
 async function callGeminiJson({ prompt, systemInstruction = '', apiKey, temperature = 0.2, maxTokens = 2048 }) {
   if (!apiKey) {
@@ -37,7 +38,7 @@ async function callGeminiJson({ prompt, systemInstruction = '', apiKey, temperat
   }
 
   // Attempt primary model, fallback if needed
-  const models = [PRIMARY_MODEL, FALLBACK_MODEL];
+  const models = [PRIMARY_MODEL, FALLBACK_MODEL, TERTIARY_MODEL];
   let lastErr = null;
 
   for (const model of models) {
