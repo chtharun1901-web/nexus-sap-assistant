@@ -143,37 +143,38 @@ const THEME_TOKENS = {
   },
   itsmobile_classic: {
     id: 'itsmobile_classic',
-    label: 'ITSmobile Classic',
-    bg: '#E5ECF2',
-    card: '#E5ECF2',
-    headerBg: '#003366',
-    headerText: '#FFFFFF',
-    headerBorder: '#001F3F',
-    highlight: '#003366',
+    label: 'Original SAP RF (Signature)',
+    bg: '#ECEEF6',
+    card: '#ECEEF6',
+    headerBg: 'linear-gradient(180deg, #DDE2F2 0%, #BCC4DF 52%, #D6DCF0 100%)',
+    headerText: '#111827',
+    headerBorder: '#9AA6C8',
+    highlight: '#2E4F8F',
     highlightText: '#FFFFFF',
-    highlightStrip: '#D8E3EE',
+    highlightStrip: '#DCE2F2',
     success: '#15803D',
     successBg: '#DCFCE7',
     warn: '#B45309',
     warnBg: '#FEF3C7',
     error: '#B91C1C',
     errorBg: '#FEE2E2',
-    infoBg: '#DBEAFE',
+    infoBg: '#E3E8F6',
     text: '#111827',
-    mutedText: '#374151',
-    border: '#6B7280',
+    mutedText: '#1F2937',
+    border: '#9AA6C8',
     inputBg: '#FFFFFF',
-    inputBorder: '#374151',
-    scanBg: '#FFFBEB',
-    scanBorder: '#003366',
-    readonlyBg: '#DCE4EC',
-    buttonBg: '#D1D5DB',
+    inputBorder: '#7F8FA4',
+    scanBg: '#F5E58E',
+    scanBorder: '#7F8FA4',
+    readonlyBg: '#F6F7FB',
+    buttonBg: 'linear-gradient(180deg, #FFF7CC 0%, #F4DC82 55%, #E7C458 100%)',
     buttonText: '#111827',
-    buttonBorder: '#4B5563',
-    radius: '0px',
-    controlRadius: '0px',
-    fontFamily: "'Courier New', Courier, monospace",
+    buttonBorder: '#9E8A4B',
+    radius: '2px',
+    controlRadius: '2px',
+    fontFamily: "'Tahoma', 'Segoe UI', Arial, sans-serif",
     isClassic: true,
+    isSignatureRf: true,
     isDark: false,
   },
 };
@@ -529,13 +530,76 @@ export default function RfTerminalRenderer({
             : 'inset 0 1px 2px rgba(0, 0, 0, 0.08)',
       }}
     >
+      {/* Classic SAP GUI Top Bar (Original SAP RF Signature) */}
+      {theme.isSignatureRf && (
+        <div
+          style={{
+            background: 'linear-gradient(180deg, #F6F8FC 0%, #E7ECF6 100%)',
+            borderBottom: '1px solid #C2CAE0',
+            padding: '4px 8px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            fontSize: '11px',
+            color: '#1F2937',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span
+              style={{
+                width: '15px',
+                height: '15px',
+                borderRadius: '999px',
+                backgroundColor: '#22A149',
+                color: '#FFFFFF',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '9.5px',
+                fontWeight: 900,
+              }}
+            >
+              ✓
+            </span>
+            <span
+              style={{
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #9AA6C8',
+                padding: '1px 7px',
+                minWidth: '72px',
+                fontSize: '11px',
+                fontFamily: 'monospace',
+                color: '#111827',
+              }}
+            >
+              /n{logicalTx}
+            </span>
+            <span style={{ color: '#64748B', fontSize: '10.5px' }}>System · Help</span>
+          </div>
+          <div
+            style={{
+              background: 'linear-gradient(180deg, #62589C 0%, #3F3772 100%)',
+              color: '#E0E7FF',
+              fontSize: '9px',
+              fontWeight: 700,
+              padding: '2px 7px',
+              borderRadius: '2px',
+              letterSpacing: '0.08em',
+            }}
+          >
+            – □ ×
+          </div>
+        </div>
+      )}
+
       {/* Real SAP RF Header Bar */}
       <div
         style={{
-          backgroundColor: theme.headerBg,
+          background: theme.headerBg,
           color: theme.headerText,
           borderBottom: `1px solid ${theme.headerBorder}`,
-          padding: theme.isClassic ? '6px 8px' : '9px 12px',
+          padding: theme.isSignatureRf ? '5px 10px' : theme.isClassic ? '6px 8px' : '9px 12px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -545,20 +609,26 @@ export default function RfTerminalRenderer({
           letterSpacing: theme.isClassic ? '0.02em' : 'normal',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-          <span
-            style={{
-              backgroundColor: theme.isClassic ? '#FFFFFF' : theme.highlightStrip,
-              color: theme.isClassic ? '#003366' : theme.highlight,
-              padding: theme.isClassic ? '1px 5px' : '2px 7px',
-              borderRadius: theme.isClassic ? '0px' : '6px',
-              fontSize: '11px',
-              fontWeight: 800,
-              flexShrink: 0,
-            }}
-          >
-            {logicalTx}
-          </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
+          {theme.isSignatureRf ? (
+            <span style={{ fontWeight: 900, fontStyle: 'italic', fontSize: '13px', color: '#111827', flexShrink: 0 }}>
+              SAP
+            </span>
+          ) : (
+            <span
+              style={{
+                backgroundColor: theme.isClassic ? '#FFFFFF' : theme.highlightStrip,
+                color: theme.isClassic ? '#003366' : theme.highlight,
+                padding: theme.isClassic ? '1px 5px' : '2px 7px',
+                borderRadius: theme.isClassic ? '0px' : '6px',
+                fontSize: '11px',
+                fontWeight: 800,
+                flexShrink: 0,
+              }}
+            >
+              {logicalTx}
+            </span>
+          )}
           <span
             style={{
               whiteSpace: 'nowrap',
@@ -781,20 +851,24 @@ export default function RfTerminalRenderer({
                       onClick={() => handleScanFill(field, fKey)}
                       title="Simulate barcode scan"
                       style={{
-                        padding: theme.isClassic ? '4px 7px' : '6px 9px',
+                        padding: theme.isSignatureRf ? '4px 9px' : theme.isClassic ? '4px 7px' : '6px 9px',
                         fontSize: '11px',
                         fontWeight: 700,
                         fontFamily: theme.fontFamily,
-                        backgroundColor: theme.highlight,
-                        color: theme.highlightText,
-                        border: theme.isClassic ? '1px solid #001F3F' : 'none',
+                        background: theme.isSignatureRf ? theme.buttonBg : theme.highlight,
+                        color: theme.isSignatureRf ? theme.buttonText : theme.highlightText,
+                        border: theme.isSignatureRf
+                          ? `1px solid ${theme.buttonBorder}`
+                          : theme.isClassic
+                          ? '1px solid #001F3F'
+                          : 'none',
                         borderRadius: theme.controlRadius,
                         cursor: 'pointer',
                         whiteSpace: 'nowrap',
                         flexShrink: 0,
                       }}
                     >
-                      ⚡ Scan
+                      {theme.isSignatureRf ? '⚡ Scan' : '⚡ Scan'}
                     </button>
                   )}
                 </div>
@@ -876,11 +950,14 @@ export default function RfTerminalRenderer({
       {/* Interactive F1-F4 Pushbuttons */}
       <div
         style={{
-          padding: theme.isClassic ? '6px 8px' : '10px 12px',
+          padding: theme.isSignatureRf ? '8px 10px' : theme.isClassic ? '6px 8px' : '10px 12px',
           borderTop: `1px solid ${theme.border}`,
-          backgroundColor: theme.isClassic ? '#D8E0E8' : theme.headerBg,
-          display: 'grid',
-          gridTemplateColumns: `repeat(${Math.min(Math.max(activeButtons.length, 1), 4)}, minmax(0, 1fr))`,
+          backgroundColor: theme.isSignatureRf ? '#ECEEF6' : theme.isClassic ? '#D8E0E8' : theme.headerBg,
+          display: theme.isSignatureRf ? 'flex' : 'grid',
+          flexWrap: theme.isSignatureRf ? 'wrap' : undefined,
+          gridTemplateColumns: theme.isSignatureRf
+            ? undefined
+            : `repeat(${Math.min(Math.max(activeButtons.length, 1), 4)}, minmax(0, 1fr))`,
           gap: '6px',
         }}
       >
@@ -893,35 +970,44 @@ export default function RfTerminalRenderer({
               type="button"
               onClick={() => handleButtonAction(btn)}
               style={{
-                padding: isClassic ? '6px 4px' : '8px 6px',
+                padding: theme.isSignatureRf ? '4px 10px' : isClassic ? '6px 4px' : '8px 6px',
                 fontFamily: theme.fontFamily,
-                fontSize: isClassic ? '11px' : '12px',
-                fontWeight: 700,
+                fontSize: theme.isSignatureRf ? '11.5px' : isClassic ? '11px' : '12px',
+                fontWeight: theme.isSignatureRf ? 500 : 700,
                 cursor: 'pointer',
                 borderRadius: theme.controlRadius,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: '4px',
-                backgroundColor: isClassic
+                background: theme.isSignatureRf
+                  ? theme.buttonBg
+                  : isClassic
                   ? theme.buttonBg
                   : isPrimary
                   ? theme.highlight
                   : theme.buttonBg,
-                color: isClassic
+                color: theme.isSignatureRf
+                  ? theme.buttonText
+                  : isClassic
                   ? theme.buttonText
                   : isPrimary
                   ? theme.highlightText
                   : theme.buttonText,
-                border: isClassic ? 'none' : `1px solid ${isPrimary ? theme.highlight : theme.buttonBorder}`,
-                borderTop: isClassic ? '2px solid #FFFFFF' : undefined,
-                borderLeft: isClassic ? '2px solid #FFFFFF' : undefined,
-                borderRight: isClassic ? '2px solid #4B5563' : undefined,
-                borderBottom: isClassic ? '2px solid #4B5563' : undefined,
+                border: theme.isSignatureRf
+                  ? `1px solid ${theme.buttonBorder}`
+                  : isClassic
+                  ? 'none'
+                  : `1px solid ${isPrimary ? theme.highlight : theme.buttonBorder}`,
+                boxShadow: theme.isSignatureRf ? 'inset 0 1px 0 rgba(255,255,255,0.75)' : undefined,
+                borderTop: !theme.isSignatureRf && isClassic ? '2px solid #FFFFFF' : undefined,
+                borderLeft: !theme.isSignatureRf && isClassic ? '2px solid #FFFFFF' : undefined,
+                borderRight: !theme.isSignatureRf && isClassic ? '2px solid #4B5563' : undefined,
+                borderBottom: !theme.isSignatureRf && isClassic ? '2px solid #4B5563' : undefined,
               }}
             >
               {btn.key ? (
-                <span style={{ opacity: 0.78, fontSize: '10px', fontWeight: 800 }}>{btn.key}</span>
+                <span style={{ opacity: theme.isSignatureRf ? 0.95 : 0.78, fontSize: theme.isSignatureRf ? '11px' : '10px', fontWeight: theme.isSignatureRf ? 600 : 800 }}>{btn.key}</span>
               ) : null}
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {btn.label || btn.text || btn.action || 'Action'}
@@ -1085,7 +1171,7 @@ export default function RfTerminalRenderer({
             flexShrink: 0,
           }}
         >
-          {deviceShell === 'handheld' ? (
+          {deviceShell === 'handheld' && !theme.isSignatureRf ? (
             <div
               style={{
                 background: 'linear-gradient(160deg, #272D35 0%, #15191E 100%)',

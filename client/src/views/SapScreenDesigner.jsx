@@ -3,11 +3,11 @@ import RfTerminalRenderer from "../components/RfTerminalRenderer";
 import WebDesignRenderer from "../components/WebDesignRenderer";
 
 const SAP_THEMES = [
+  { id: "itsmobile_classic", label: "Original SAP RF" },
   { id: "horizon_morning", label: "Horizon" },
   { id: "horizon_evening", label: "Horizon Dark" },
   { id: "quartz_light", label: "Quartz Light" },
   { id: "belize", label: "Belize" },
-  { id: "itsmobile_classic", label: "ITSmobile Classic" },
 ];
 
 const GENERATION_MODES = [
@@ -47,7 +47,7 @@ const STARTER_PROMPTS = [
 ];
 
 export default function SapScreenDesigner({ onNavigate }) {
-  const [sapTheme, setSapTheme] = useState("horizon_morning");
+  const [sapTheme, setSapTheme] = useState("itsmobile_classic");
   const [mode, setMode] = useState("auto");
   const [rfProfile, setRfProfile] = useState("16x20");
   const [prompt, setPrompt] = useState("");
