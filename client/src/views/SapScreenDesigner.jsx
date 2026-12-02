@@ -376,6 +376,8 @@ export default function SapScreenDesigner({ onNavigate }) {
     tableRowEven: "#FFFFFF",
     tableRowOdd: isClaude ? "#FAF9F5" : (isQuartz ? "#F8FAFC" : "#F1F6FB"),
     tableRowHover: isClaude ? "rgba(212, 98, 43, 0.08)" : "rgba(10, 110, 209, 0.12)",
+    readonlyBg: isClaude ? "#F5F1EB" : "#F1F5F9",
+    editableCellBg: "#FEF3C7",
     statusBarBg: isClaude ? "#F5F1EB" : (isQuartz ? "#E2E8F0" : "#DDE6EE"),
     statusBarText: isClaude ? "#44403C" : "#334155"
   };
@@ -1119,7 +1121,7 @@ export default function SapScreenDesigner({ onNavigate }) {
                               <div
                                 style={{
                                   width: "100%",
-                                  background: f.type === "readonly" ? (isDark ? "#202730" : "#F1F5F9") : themeStyles.inputBg,
+                                  background: f.type === "readonly" ? themeStyles.readonlyBg : themeStyles.inputBg,
                                   border: `1px solid ${themeStyles.inputBorder}`,
                                   borderRadius: 3,
                                   padding: "3px 8px",
@@ -1276,7 +1278,7 @@ export default function SapScreenDesigner({ onNavigate }) {
                                   }}
                                 >
                                   {col.editable ? (
-                                    <span style={{ background: isDark ? "#2C3542" : "#FEF3C7", padding: "1px 4px", borderRadius: 2 }}>
+                                    <span style={{ background: themeStyles.editableCellBg, padding: "1px 4px", borderRadius: 2 }}>
                                       {val}
                                     </span>
                                   ) : (
