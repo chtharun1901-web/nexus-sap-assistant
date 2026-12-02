@@ -51,10 +51,22 @@ Generate a structured JSON screen design specification for mode="${resolvedMode}
 
 CRITICAL RULES:
 1. Return ONLY valid JSON matching the exact schema below—no markdown, no commentary.
-2. For SAP EWM RF (/SCWM/RFUI, ITSmobile):
+2. For SAP EWM RF (/SCWM/RFUI, ITSmobile) — OFFICIAL SAP HELP MENU & SEQUENCE HIERARCHY:
+   - EVERY standard SAP EWM RF process MUST follow the real official '/SCWM/RFUI' hierarchical menu flow in exact sequence BEFORE the scan/confirmation screens:
+     • Outbound Picking by WO (Menu 414):
+       Screen 1 (Main Menu): screenType="menu", menuOptions: ["01 System-Guided", "02 Manual Selection", "03 Inbound Processes", "04 Outbound Processes" (selected:true), "05 Internal Processes"] + Menu input ("04")
+       Screen 2 (Outbound Processes): screenType="menu", menuOptions: ["01 Picking" (selected:true), "02 Packing", "03 Loading", "04 Unloading"] + Menu input ("01")
+       Screen 3 (Picking Sub-Menu): screenType="menu", menuOptions: ["01 Picking Syst. Guid.", "02 Picking by HU", "03 Picking by Delivery", "04 Picking by WO" (selected:true)] + Menu input ("04")
+       Screen 4 (Picking by WO — Scan WO): screenType="scan", Enter/Scan Warehouse Order (WHO) & Queue
+       Screen 5 (Source Bin & Pick Verification): screenType="scan", TANUM, Source Bin (VLPLA), Product (MATNR), Pick-HU (HUIDENT), Actual Qty (NISTA) + exception codes (DIFF, SPLT, SHRT, BINS)
+       Screen 6 (Drop Pick-HU at GI-Zone): screenType="confirm", Pick HU + Dest Bin (NLPLA) scan & Finish
+     • Inbound Putaway by HU (Menu 311):
+       Screen 1 (Main Menu) -> Screen 2 (03 Inbound Processes: "01 Putaway", "02 Receiving of HUs", "03 Unloading") -> Screen 3 (01 Putaway: "01 Putaway by HU", "02 Putaway by HU (Clustered)", "03 Putaway by WO") -> Screen 4 (Scan Source HU) -> Screen 5 (Confirm Dest Bin & Exception Codes CHBD/SPLT/DIFF)
+     • Internal Processes (Menu 5xx): Main Menu -> "05 Internal Processes" ("01 Ad-Hoc Movements", "02 Physical Inventory", "03 Query", "04 Quality Management") -> Execution -> Confirm.
+   - CUSTOM REQUIREMENTS: If the user asks for custom fields, extra validations (batch, serial, weight, photo, reason codes, custom Z* logical transaction), incorporate them into the execution/confirmation screens while keeping the authentic SAP '/SCWM/RFUI' menu flow!
    - Use authentic SAP EWM DDIC field names: HUIDENT, LGPLA, NLPLA, VLPLA, VLENR, MATNR, TANUM, WHO, NISTA, VSOLA, MEINS, LGNUM, LGTYP, NLTYP, TU_NUM, VBELN, IVNUM, CHARG, VFDAT.
    - Use real SAP EWM tables (/SCWM/ORDIM_O, /SCWM/ORDIM_C, /SCWM/LAGP, /SCWM/HUHDR, /SCWM/WHO, /SCWM/T346, /SCWM/TU_DLV, /SCWM/PI_IT_C) and real exception codes (SPLT, DIFF, CHBD, SHRT, DAMA, ZERO, RECN, BINS).
-   - Provide 3-4 sequential screens (e.g. Scan/Identify -> Confirm Source -> Confirm Destination / Exception) tailored to "${rfProfile}" (8x40, 16x20, or mobgui) with authentic Dynpro numbers (e.g. "0100", "0200", "0300") and F1-F4 function keys.
+   - Provide authentic functionKeys per screen (e.g. F1 Logof, ENTER, F7 BACK on menus; F1 Back, F2 Clear, F3 Excep, F4 Next/Confirm on scan screens).
 3. For Website / SAP Fiori Horizon UI:
    - Provide clean, modern enterprise UI structure: appTitle, navTabs, kpis (3-4 metrics), primaryActions, filterFields, and rich sections (table, form, cards, or hero/grid depending on prompt).
 4. Include "rfDesign" when resolvedMode is "rf" or "both". Include "webDesign" when resolvedMode is "web" or "both".
@@ -77,7 +89,11 @@ EXACT JSON SCHEMA:
         "id": "scr-1",
         "stepNumber": 1,
         "screenTitle": "string",
+        "screenType": "menu|scan|confirm",
         "dynpro": "0100",
+        "menuOptions": [
+          { "code": "01", "label": "01 System-Guided", "selected": false }
+        ],
         "statusBanner": { "type": "info|success|warning|error", "text": "string" },
         "fields": [
           {
@@ -135,7 +151,15 @@ function normalizeRfDesign(raw, rfProfile) {
       id: scr.id || `scr-${idx + 1}`,
       stepNumber: Number(scr.stepNumber) || idx + 1,
       screenTitle: scr.screenTitle || `Step ${idx + 1}`,
+      screenType: scr.screenType || (Array.isArray(scr.menuOptions) && scr.menuOptions.length > 0 ? 'menu' : 'scan'),
       dynpro: scr.dynpro || `0${idx + 1}00`,
+      menuOptions: Array.isArray(scr.menuOptions)
+        ? scr.menuOptions.map((mo, mIdx) => ({
+            code: String(mo?.code || `0${mIdx + 1}`),
+            label: String(mo?.label || mo?.text || `Option ${mIdx + 1}`),
+            selected: Boolean(mo?.selected)
+          }))
+        : [],
       statusBanner: {
         type: scr.statusBanner?.type || 'info',
         text: scr.statusBanner?.text || 'Ready for RF input'
@@ -208,8 +232,128 @@ function normalizeWebDesign(raw) {
   };
 }
 
+function buildCustomRfFallback(prompt, rfProfile) {
+  const customTxMatch = String(prompt || '').match(/\b(Z[A-Z0-9_]{2,20})\b/i);
+  const customTx = customTxMatch ? customTxMatch[1].toUpperCase() : 'ZRF_CUST';
+  const p = String(prompt || '').toLowerCase();
+
+  const customFields = [];
+  if (/pallet|hu\b/i.test(p)) {
+    customFields.push({ id: 'cf-1', label: 'Pallet / HU ID', ddic: 'HUIDENT', type: 'scan', value: '', placeholder: 'Scan Pallet / HU', required: true, width: 'full' });
+  }
+  if (/weight|gross|net\s*wt/i.test(p)) {
+    customFields.push({ id: 'cf-2', label: 'Gross Weight (KG)', ddic: 'BRGEW', type: 'number', value: '425.5', placeholder: 'Enter Weight', required: true, width: 'half' });
+  }
+  if (/seal/i.test(p)) {
+    customFields.push({ id: 'cf-3', label: 'Seal Number', ddic: 'SEAL_NO', type: 'scan', value: '', placeholder: 'Scan Seal Barcode', required: false, width: 'half' });
+  }
+  if (/serial/i.test(p)) {
+    customFields.push({ id: 'cf-4', label: 'Serial No.', ddic: 'SERNR', type: 'scan', value: '', placeholder: 'Scan Serial No.', required: true, width: 'full' });
+  }
+  if (/batch|lot/i.test(p)) {
+    customFields.push({ id: 'cf-5', label: 'Batch / Lot', ddic: 'CHARG', type: 'text', value: 'B20261202', placeholder: 'Enter Batch', required: false, width: 'half' });
+  }
+  if (customFields.length === 0) {
+    customFields.push(
+      { id: 'cf-1', label: 'Reference ID', ddic: 'REF_DOC', type: 'scan', value: '', placeholder: 'Scan Reference', required: true, width: 'full' },
+      { id: 'cf-2', label: 'Custom Input', ddic: 'ZVALUE', type: 'text', value: '', placeholder: 'Enter Value', required: true, width: 'full' }
+    );
+  }
+
+  const exceptions = [];
+  if (/damaged seal|seal/i.test(p)) exceptions.push('DMGS - Damaged Seal');
+  if (/damage/i.test(p)) exceptions.push('DAMA - Damaged Goods');
+  if (/diff|short/i.test(p)) exceptions.push('DIFF - Qty Difference');
+  if (exceptions.length === 0) exceptions.push('ZEXC - Custom Exception');
+
+  return {
+    meta: {
+      title: `Custom SAP RF Flow (${customTx})`,
+      subtitle: `Custom ITSmobile /SCWM/RFUI logical transaction ${customTx}`,
+      module: 'SAP EWM (Custom RF)',
+      tcodeOrApp: `/SCWM/RFUI (${customTx})`,
+      ddicTables: ['/SCWM/HUHDR', '/SCWM/ORDIM_O', 'ZRF_LOG_EXT'],
+      apisOrOData: [`/SCWM/CL_RF_${customTx}`, 'Z_EWM_RF_CUSTOM_VALIDATE']
+    },
+    rfDesign: {
+      logicalTransaction: customTx,
+      presentationDevice: rfProfile,
+      screens: [
+        {
+          id: 'scr-1',
+          stepNumber: 1,
+          screenTitle: '/SCWM/RFUI Main Menu',
+          screenType: 'menu',
+          dynpro: '0001',
+          menuOptions: [
+            { code: '01', label: '01 System-Guided', selected: false },
+            { code: '03', label: '03 Inbound Processes', selected: false },
+            { code: '04', label: '04 Outbound Processes', selected: false },
+            { code: '09', label: `09 Custom (${customTx})`, selected: true }
+          ],
+          statusBanner: { type: 'info', text: `Select 09 Custom (${customTx})` },
+          fields: [
+            { id: 'fld-m1', label: 'Menu', ddic: 'MENU', type: 'input', value: '09', placeholder: '01-09', required: true, width: 'half' }
+          ],
+          functionKeys: [
+            { key: 'F1', label: 'Logof', action: 'prev', variant: 'secondary' },
+            { key: 'ENTER', label: 'Enter', action: 'next', variant: 'primary' },
+            { key: 'F7', label: 'BACK', action: 'prev', variant: 'ghost' }
+          ],
+          exceptionCodes: [],
+          validationHint: `Custom /SCWM/RFMENU branch routing to logical tx ${customTx}.`
+        },
+        {
+          id: 'scr-2',
+          stepNumber: 2,
+          screenTitle: `${customTx} — Capture & Scan`,
+          screenType: 'scan',
+          dynpro: '9100',
+          menuOptions: [],
+          statusBanner: { type: 'warning', text: 'Scan required custom fields or press Excep' },
+          fields: [
+            { id: 'cf-whse', label: 'Whse No.', ddic: 'LGNUM', type: 'readonly', value: 'EW01', placeholder: '', required: true, width: 'half' },
+            ...customFields
+          ],
+          functionKeys: [
+            { key: 'F1', label: 'Save', action: 'next', variant: 'primary' },
+            { key: 'F2', label: 'Clear', action: 'clear', variant: 'secondary' },
+            { key: 'F3', label: 'Excep', action: 'exception', variant: 'danger' },
+            { key: 'F7', label: 'BACK', action: 'prev', variant: 'ghost' }
+          ],
+          exceptionCodes: exceptions,
+          validationHint: `Custom Z-function module validates ${customFields.map(f => f.ddic).join(', ')}.`
+        },
+        {
+          id: 'scr-3',
+          stepNumber: 3,
+          screenTitle: `${customTx} — Confirm & Post`,
+          screenType: 'confirm',
+          dynpro: '9200',
+          menuOptions: [],
+          statusBanner: { type: 'success', text: `${customTx} validation passed — ready to post` },
+          fields: [
+            { id: 'cf-stat', label: 'Status', ddic: 'STATUS', type: 'readonly', value: 'VERIFIED', placeholder: '', required: false, width: 'half' },
+            { id: 'cf-ex', label: 'Exception', ddic: 'EXCCODE', type: 'readonly', value: exceptions[0], placeholder: '', required: false, width: 'half' }
+          ],
+          functionKeys: [
+            { key: 'F1', label: 'Finish', action: 'next', variant: 'primary' },
+            { key: 'F7', label: 'BACK', action: 'prev', variant: 'ghost' }
+          ],
+          exceptionCodes: [],
+          validationHint: 'Commits custom EWM RF inspection / packing log.'
+        }
+      ]
+    }
+  };
+}
+
 function buildRfFallback(prompt, rfProfile) {
   const p = String(prompt || '').toLowerCase();
+
+  if (/\bcustom\b|\bz[a-z0-9_]{2,}|gross weight|damaged seal|pallet id|serial scan|qc_pack/i.test(prompt || '')) {
+    return buildCustomRfFallback(prompt, rfProfile);
+  }
 
   if (/\b(pick|picking|outbound|wave|cart)\b/.test(p)) {
     return {
@@ -222,64 +366,142 @@ function buildRfFallback(prompt, rfProfile) {
         apisOrOData: ['API_WAREHOUSE_ORDER_TASK_2', '/SCWM/CL_RF_PICK']
       },
       rfDesign: {
-        logicalTransaction: 'PIHU',
+        logicalTransaction: 'PIWO',
         presentationDevice: rfProfile,
         screens: [
           {
             id: 'scr-1',
             stepNumber: 1,
-            screenTitle: 'Select Warehouse Order / Queue',
+            screenTitle: '/SCWM/RFUI Main Menu',
+            screenType: 'menu',
+            dynpro: '0001',
+            menuOptions: [
+              { code: '01', label: '01 System-Guided', selected: false },
+              { code: '02', label: '02 Manual Selection', selected: false },
+              { code: '03', label: '03 Inbound Processes', selected: false },
+              { code: '04', label: '04 Outbound Processes', selected: true },
+              { code: '05', label: '05 Internal Processes', selected: false }
+            ],
+            statusBanner: { type: 'info', text: 'Select 04 Outbound Processes (Menu 04)' },
+            fields: [
+              { id: 'fld-m1', label: 'Menu', ddic: 'MENU', type: 'input', value: '04', placeholder: '01-05', required: true, width: 'half' }
+            ],
+            functionKeys: [
+              { key: 'F1', label: 'Logof', action: 'prev', variant: 'secondary' },
+              { key: 'ENTER', label: 'Enter', action: 'next', variant: 'primary' },
+              { key: 'F7', label: 'BACK', action: 'prev', variant: 'ghost' }
+            ],
+            exceptionCodes: [],
+            validationHint: 'SAP Help /SCWM/RFUI Main Menu -> 04 Outbound Processes.'
+          },
+          {
+            id: 'scr-2',
+            stepNumber: 2,
+            screenTitle: '04 Outbound Processes',
+            screenType: 'menu',
+            dynpro: '0002',
+            menuOptions: [
+              { code: '01', label: '01 Picking', selected: true },
+              { code: '02', label: '02 Packing', selected: false },
+              { code: '03', label: '03 Loading', selected: false },
+              { code: '04', label: '04 Unloading', selected: false }
+            ],
+            statusBanner: { type: 'info', text: 'Select 01 Picking (or enter 01)' },
+            fields: [
+              { id: 'fld-m2', label: 'Menu', ddic: 'MENU', type: 'input', value: '01', placeholder: '01-04', required: true, width: 'half' }
+            ],
+            functionKeys: [
+              { key: 'F1', label: 'Logof', action: 'prev', variant: 'secondary' },
+              { key: 'ENTER', label: 'Enter', action: 'next', variant: 'primary' },
+              { key: 'F7', label: 'BACK', action: 'prev', variant: 'ghost' }
+            ],
+            exceptionCodes: [],
+            validationHint: 'SAP Help /SCWM/RFUI -> 04 Outbound Processes -> 01 Picking.'
+          },
+          {
+            id: 'scr-3',
+            stepNumber: 3,
+            screenTitle: '01 Picking Options',
+            screenType: 'menu',
+            dynpro: '0003',
+            menuOptions: [
+              { code: '01', label: '01 Picking Syst. Guid.', selected: false },
+              { code: '02', label: '02 Picking by HU', selected: false },
+              { code: '03', label: '03 Picking by Delivery', selected: false },
+              { code: '04', label: '04 Picking by WO', selected: true }
+            ],
+            statusBanner: { type: 'info', text: 'Select 04 Picking by WO (Menu code 414)' },
+            fields: [
+              { id: 'fld-m3', label: 'Menu', ddic: 'MENU', type: 'input', value: '04', placeholder: '01-04', required: true, width: 'half' }
+            ],
+            functionKeys: [
+              { key: 'F1', label: 'Logof', action: 'prev', variant: 'secondary' },
+              { key: 'ENTER', label: 'Enter', action: 'next', variant: 'primary' },
+              { key: 'F7', label: 'BACK', action: 'prev', variant: 'ghost' }
+            ],
+            exceptionCodes: [],
+            validationHint: 'SAP Help /SCWM/RFUI -> 04 Outbound -> 01 Picking -> 04 Picking by WO (414).'
+          },
+          {
+            id: 'scr-4',
+            stepNumber: 4,
+            screenTitle: 'Picking by WO — Scan WO',
+            screenType: 'scan',
             dynpro: '0100',
-            statusBanner: { type: 'info', text: 'Scan WO or press F1 for system-guided assignment' },
+            menuOptions: [],
+            statusBanner: { type: 'info', text: 'Scan or enter Warehouse Order (WO)' },
             fields: [
               { id: 'fld-1', label: 'Whse No.', ddic: 'LGNUM', type: 'readonly', value: 'EW01', placeholder: '', required: true, width: 'half' },
               { id: 'fld-2', label: 'Queue', ddic: 'QUEUE', type: 'text', value: 'OB-PICK-01', placeholder: 'Enter Queue', required: true, width: 'half' },
               { id: 'fld-3', label: 'Whse Order', ddic: 'WHO', type: 'scan', value: '', placeholder: 'Scan WO Barcode', required: true, width: 'full' }
             ],
             functionKeys: [
-              { key: 'F1', label: 'Next', action: 'NEXT_STEP', variant: 'primary' },
-              { key: 'F2', label: 'SysGuid', action: 'SYSTEM_GUIDED', variant: 'secondary' },
-              { key: 'F4', label: 'Back', action: 'BACK', variant: 'ghost' }
+              { key: 'F1', label: 'Next', action: 'next', variant: 'primary' },
+              { key: 'F2', label: 'Clear', action: 'clear', variant: 'secondary' },
+              { key: 'F7', label: 'BACK', action: 'prev', variant: 'ghost' }
             ],
             exceptionCodes: [],
             validationHint: 'Validates open WO in /SCWM/WHO for resource queue.'
           },
           {
-            id: 'scr-2',
-            stepNumber: 2,
+            id: 'scr-5',
+            stepNumber: 5,
             screenTitle: 'Confirm Source Bin & Pick Qty',
+            screenType: 'scan',
             dynpro: '0200',
+            menuOptions: [],
             statusBanner: { type: 'warning', text: 'Verify source bin check digit before picking' },
             fields: [
               { id: 'fld-4', label: 'Whse Task', ddic: 'TANUM', type: 'readonly', value: '100045821', placeholder: '', required: true, width: 'half' },
               { id: 'fld-5', label: 'Source Bin', ddic: 'VLPLA', type: 'scan', value: '', placeholder: 'Scan 01-A-04-02', required: true, width: 'half' },
               { id: 'fld-6', label: 'Product', ddic: 'MATNR', type: 'readonly', value: 'MAT-400921', placeholder: '', required: false, width: 'full' },
-              { id: 'fld-7', label: 'Src HU', ddic: 'HUIDENT', type: 'scan', value: '', placeholder: 'Scan Source HU', required: true, width: 'half' },
+              { id: 'fld-7', label: 'Pick HU', ddic: 'HUIDENT', type: 'scan', value: '', placeholder: 'Scan Pick-HU', required: true, width: 'half' },
               { id: 'fld-8', label: 'Act. Qty (EA)', ddic: 'NISTA', type: 'number', value: '24', placeholder: 'Target: 24', required: true, width: 'half' }
             ],
             functionKeys: [
-              { key: 'F1', label: 'Confirm', action: 'CONFIRM_PICK', variant: 'primary' },
-              { key: 'F2', label: 'Diff', action: 'EXCEPTION_DIFF', variant: 'danger' },
-              { key: 'F3', label: 'Split', action: 'EXCEPTION_SPLT', variant: 'secondary' },
-              { key: 'F4', label: 'Back', action: 'BACK', variant: 'ghost' }
+              { key: 'F1', label: 'Confirm', action: 'next', variant: 'primary' },
+              { key: 'F3', label: 'Excep', action: 'exception', variant: 'danger' },
+              { key: 'F7', label: 'BACK', action: 'prev', variant: 'ghost' }
             ],
             exceptionCodes: ['DIFF', 'SPLT', 'SHRT', 'BINS'],
             validationHint: 'Checks /SCWM/ORDIM_O-VLPLA and verification profile.'
           },
           {
-            id: 'scr-3',
-            stepNumber: 3,
+            id: 'scr-6',
+            stepNumber: 6,
             screenTitle: 'Drop Pick HU at GI-Zone',
+            screenType: 'confirm',
             dynpro: '0300',
+            menuOptions: [],
             statusBanner: { type: 'success', text: 'Pick confirmed. Move HU to staging bin' },
             fields: [
               { id: 'fld-9', label: 'Pick HU', ddic: 'HUIDENT', type: 'readonly', value: '8000019284', placeholder: '', required: true, width: 'full' },
               { id: 'fld-10', label: 'Dest. Bin', ddic: 'NLPLA', type: 'scan', value: '', placeholder: 'Scan GI-STAGE-04', required: true, width: 'full' }
             ],
             functionKeys: [
-              { key: 'F1', label: 'Finish', action: 'COMPLETE_WO', variant: 'primary' },
-              { key: 'F2', label: 'ChgBin', action: 'EXCEPTION_CHBD', variant: 'secondary' },
-              { key: 'F4', label: 'Back', action: 'BACK', variant: 'ghost' }
+              { key: 'F1', label: 'Finish', action: 'next', variant: 'primary' },
+              { key: 'F3', label: 'Excep', action: 'exception', variant: 'secondary' },
+              { key: 'F7', label: 'BACK', action: 'prev', variant: 'ghost' }
             ],
             exceptionCodes: ['CHBD'],
             validationHint: 'Updates /SCWM/ORDIM_C and releases HU at staging bay.'
@@ -674,7 +896,7 @@ async function generateScreenDesign({
         systemInstruction,
         apiKey,
         temperature: 0.25,
-        maxTokens: 4096
+        maxTokens: 6144
       });
 
       const meta = {

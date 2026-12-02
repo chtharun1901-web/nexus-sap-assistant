@@ -264,6 +264,7 @@ export default function RfTerminalRenderer({
   }, [rfDesign]);
 
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
+  const [viewMode, setViewMode] = useState('flow'); // 'flow' | 'single'
   const [deviceShell, setDeviceShell] = useState('handheld'); // 'handheld' | 'canvas'
   const [activeProfile, setActiveProfile] = useState(rfProfile || '16x20');
   const [fieldValues, setFieldValues] = useState({});
@@ -390,8 +391,8 @@ export default function RfTerminalRenderer({
     setExceptionOpen(false);
   };
 
-  const handleFieldChange = (fieldKey, val) => {
-    const compositeKey = `${safeIdx}::${fieldKey}`;
+  const handleFieldChange = (fieldKey, val, targetIdx = safeIdx) => {
+    const compositeKey = `${targetIdx}::${fieldKey}`;
     setFieldValues((prev) => ({ ...prev, [compositeKey]: val }));
     if (missingFields[compositeKey]) {
       setMissingFields((prev) => {
@@ -402,21 +403,42 @@ export default function RfTerminalRenderer({
     }
   };
 
-  const handleScanFill = (field, fieldKey) => {
+  const handleScanFill = (field, fieldKey, targetIdx = safeIdx) => {
     const demoVal = inferDemoScanValue(field);
-    handleFieldChange(fieldKey, demoVal);
+    handleFieldChange(fieldKey, demoVal, targetIdx);
+    setCurrentStepIdx(targetIdx);
     setStatusOverride({
       type: 'success',
       text: `Scanned ${field.label || fieldKey}: ${demoVal}`,
     });
   };
 
-  const handleButtonAction = (btn) => {
-    const action = (btn?.action || '').toLowerCase();
+  const handleMenuOptionClick = (option, targetIdx = safeIdx) => {
+    const targetScr = screens[targetIdx] || {};
+    const targetFields = Array.isArray(targetScr.fields) ? targetScr.fields : [];
+    const menuFieldIdx = targetFields.findIndex((f) => /menu/i.test(f?.label || f?.ddic || ''));
+    if (menuFieldIdx >= 0) {
+      const mKey = getFieldKey(targetFields[menuFieldIdx], menuFieldIdx);
+      handleFieldChange(mKey, String(option?.code || ''), targetIdx);
+    }
+    const nextIdx = Math.min(targetIdx + 1, screens.length - 1);
+    setCurrentStepIdx(nextIdx);
+    setStatusOverride({
+      type: 'success',
+      text: `Selected ${option?.label || option?.code} → Step ${nextIdx + 1}`,
+    });
+  };
 
-    if (action === 'prev') {
-      if (safeIdx > 0) {
-        handleStepChange(safeIdx - 1);
+  const handleButtonAction = (btn, targetIdx = safeIdx) => {
+    const action = (btn?.action || '').toLowerCase();
+    const targetScr = screens[targetIdx] || {};
+    const targetFields = Array.isArray(targetScr.fields) ? targetScr.fields : [];
+    const targetEx = Array.isArray(targetScr.exceptionCodes) ? targetScr.exceptionCodes : [];
+    setCurrentStepIdx(targetIdx);
+
+    if (action === 'prev' || action === 'back') {
+      if (targetIdx > 0) {
+        handleStepChange(targetIdx - 1);
       } else {
         setStatusOverride({ type: 'info', text: 'Already at the first screen.' });
       }
@@ -425,9 +447,9 @@ export default function RfTerminalRenderer({
 
     if (action === 'clear') {
       const nextValues = { ...fieldValues };
-      activeFields.forEach((f, fIdx) => {
+      targetFields.forEach((f, fIdx) => {
         if ((f?.type || 'input') !== 'readonly') {
-          nextValues[`${safeIdx}::${getFieldKey(f, fIdx)}`] = '';
+          nextValues[`${targetIdx}::${getFieldKey(f, fIdx)}`] = '';
         }
       });
       setFieldValues(nextValues);
@@ -437,8 +459,8 @@ export default function RfTerminalRenderer({
       return;
     }
 
-    if (action === 'exception') {
-      if (exceptionCodes.length === 0) {
+    if (action === 'exception' || action.startsWith('exception')) {
+      if (targetEx.length === 0) {
         setStatusOverride({
           type: 'warning',
           text: 'No SAP exception codes configured for this dynpro.',
@@ -449,15 +471,15 @@ export default function RfTerminalRenderer({
       return;
     }
 
-    if (action === 'next') {
+    if (action === 'next' || action === 'next_step' || action === 'confirm_pick' || action === 'complete_wo' || action === 'submit' || action === 'save') {
       const missing = {};
       const missingLabels = [];
-      activeFields.forEach((f, fIdx) => {
+      targetFields.forEach((f, fIdx) => {
         const fType = f?.type || 'input';
         if (fType === 'readonly') return;
         if (f?.required) {
           const fKey = getFieldKey(f, fIdx);
-          const compositeKey = `${safeIdx}::${fKey}`;
+          const compositeKey = `${targetIdx}::${fKey}`;
           const val = (fieldValues[compositeKey] ?? '').trim();
           if (!val) {
             missing[compositeKey] = true;
@@ -477,12 +499,12 @@ export default function RfTerminalRenderer({
 
       setMissingFields({});
       setExceptionOpen(false);
-      if (safeIdx < screens.length - 1) {
-        const nextIdx = safeIdx + 1;
+      if (targetIdx < screens.length - 1) {
+        const nextIdx = targetIdx + 1;
         setCurrentStepIdx(nextIdx);
         setStatusOverride({
           type: 'success',
-          text: `Verified → Advanced to ${screens[nextIdx]?.title || `Screen ${nextIdx + 1}`}`,
+          text: `Verified → Advanced to ${screens[nextIdx]?.screenTitle || screens[nextIdx]?.title || `Screen ${nextIdx + 1}`}`,
         });
       } else {
         setStatusOverride({
@@ -511,22 +533,48 @@ export default function RfTerminalRenderer({
     });
   };
 
-  const renderScreenContent = () => (
+  const renderScreenContent = (screenObj = activeScreen, sIdx = safeIdx) => {
+    const scrFields = Array.isArray(screenObj.fields) ? screenObj.fields : [];
+    const scrMenus = Array.isArray(screenObj.menuOptions) ? screenObj.menuOptions : [];
+    const scrEx = Array.isArray(screenObj.exceptionCodes) ? screenObj.exceptionCodes : [];
+    const scrButtons =
+      Array.isArray(screenObj.buttons) && screenObj.buttons.length > 0
+        ? screenObj.buttons
+        : Array.isArray(screenObj.functionKeys) && screenObj.functionKeys.length > 0
+        ? screenObj.functionKeys
+        : [
+            ...(sIdx > 0 ? [{ key: 'F1', label: 'Back', action: 'prev' }] : []),
+            { key: 'F2', label: 'Clear', action: 'clear' },
+            ...(scrEx.length > 0 ? [{ key: 'F3', label: 'Excep', action: 'exception' }] : []),
+            { key: 'F4', label: sIdx < screens.length - 1 ? 'Next' : 'Confirm', action: 'next' },
+          ];
+    const scrDynpro = screenObj.dynpro || screenObj.screenNumber || `0${sIdx + 1}00`;
+    const scrTitle = screenObj.screenTitle || screenObj.title || screenObj.name || 'RF Screen';
+    const scrStatus =
+      (sIdx === safeIdx && statusOverride) ||
+      normalizeStatus(screenObj.statusBanner || screenObj.statusMessage || screenObj.status, screenObj.statusBanner?.type || screenObj.statusType || 'info') || {
+        type: 'info',
+        text: `Ready — ${scrTitle}`,
+      };
+    const scrStatusStyle = getStatusStyle(scrStatus.type);
+
+    return (
     <div
+      onClick={() => setCurrentStepIdx(sIdx)}
       style={{
         width: '100%',
         backgroundColor: theme.card,
         color: theme.text,
         fontFamily: theme.fontFamily,
         borderRadius: deviceShell === 'handheld' ? (theme.isClassic ? '2px' : '12px') : theme.radius,
-        border: `1px solid ${theme.border}`,
+        border: sIdx === safeIdx && viewMode === 'flow' ? `2px solid ${theme.highlight}` : `1px solid ${theme.border}`,
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
         minHeight: `${profileSpec.minHeight}px`,
         boxShadow:
-          deviceShell === 'canvas'
-            ? '0 6px 24px rgba(15, 23, 42, 0.12)'
+          deviceShell === 'canvas' || theme.isSignatureRf
+            ? '0 6px 20px rgba(15, 23, 42, 0.1)'
             : 'inset 0 1px 2px rgba(0, 0, 0, 0.08)',
       }}
     >
@@ -635,9 +683,9 @@ export default function RfTerminalRenderer({
               overflow: 'hidden',
               textOverflow: 'ellipsis',
             }}
-            title={activeScreen.title || activeScreen.name}
+            title={scrTitle}
           >
-            {activeScreen.title || activeScreen.name || 'RF Screen'}
+            {scrTitle}
           </span>
         </div>
         <div
@@ -651,10 +699,10 @@ export default function RfTerminalRenderer({
             flexShrink: 0,
           }}
         >
-          <span>#{dynpro}</span>
+          <span>#{scrDynpro}</span>
           <span>•</span>
           <span>
-            Screen {safeIdx + 1}/{screens.length}
+            Step {sIdx + 1}/{screens.length}
           </span>
         </div>
       </div>
@@ -662,9 +710,9 @@ export default function RfTerminalRenderer({
       {/* Status Banner */}
       <div
         style={{
-          backgroundColor: statusStyle.bg,
-          borderBottom: `1px solid ${statusStyle.border}`,
-          color: statusStyle.color,
+          backgroundColor: scrStatusStyle.bg,
+          borderBottom: `1px solid ${scrStatusStyle.border}`,
+          color: scrStatusStyle.color,
           padding: theme.isClassic ? '5px 8px' : '7px 12px',
           fontSize: theme.isClassic ? '11.5px' : '12px',
           fontWeight: 600,
@@ -678,7 +726,7 @@ export default function RfTerminalRenderer({
             width: '16px',
             height: '16px',
             borderRadius: theme.isClassic ? '0px' : '999px',
-            backgroundColor: statusStyle.border,
+            backgroundColor: scrStatusStyle.border,
             color: '#FFFFFF',
             display: 'inline-flex',
             alignItems: 'center',
@@ -688,12 +736,12 @@ export default function RfTerminalRenderer({
             flexShrink: 0,
           }}
         >
-          {statusStyle.prefix}
+          {scrStatusStyle.prefix}
         </span>
-        <span style={{ lineHeight: 1.3 }}>{screenStatus.text}</span>
+        <span style={{ lineHeight: 1.3 }}>{scrStatus.text}</span>
       </div>
 
-      {/* Fields Body */}
+      {/* Fields & SAP Menu Options Body */}
       <div
         style={{
           flex: 1,
@@ -704,15 +752,54 @@ export default function RfTerminalRenderer({
           backgroundColor: theme.isClassic ? theme.bg : 'transparent',
         }}
       >
-        {activeFields.length === 0 && (
-          <div style={{ fontSize: '12px', color: theme.mutedText, padding: '12px 0', textAlign: 'center' }}>
-            No fields defined for Dynpro {dynpro}.
+        {scrMenus.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxWidth: '230px', marginBottom: '4px' }}>
+            {scrMenus.map((opt, mIdx) => {
+              const isSelected = Boolean(opt?.selected);
+              return (
+                <button
+                  key={`${opt?.code || mIdx}_${opt?.label || ''}`}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleMenuOptionClick(opt, sIdx);
+                  }}
+                  style={{
+                    textAlign: 'left',
+                    padding: theme.isSignatureRf ? '4px 10px' : '6px 10px',
+                    fontSize: theme.isSignatureRf ? '11.5px' : '12px',
+                    fontFamily: theme.fontFamily,
+                    fontWeight: isSelected ? 700 : 500,
+                    cursor: 'pointer',
+                    borderRadius: theme.controlRadius,
+                    background: theme.isSignatureRf
+                      ? theme.buttonBg
+                      : isSelected
+                      ? theme.highlightStrip
+                      : theme.buttonBg,
+                    color: theme.isSignatureRf ? theme.buttonText : isSelected ? theme.highlight : theme.text,
+                    border: theme.isSignatureRf
+                      ? `1px solid ${isSelected ? '#2E4F8F' : theme.buttonBorder}`
+                      : `1px solid ${isSelected ? theme.highlight : theme.border}`,
+                    boxShadow: isSelected && theme.isSignatureRf ? '0 0 0 1px #2E4F8F' : undefined,
+                  }}
+                >
+                  {opt?.label || `${opt?.code || `0${mIdx + 1}`}`}
+                </button>
+              );
+            })}
           </div>
         )}
 
-        {activeFields.map((field, fIdx) => {
+        {scrFields.length === 0 && scrMenus.length === 0 && (
+          <div style={{ fontSize: '12px', color: theme.mutedText, padding: '12px 0', textAlign: 'center' }}>
+            No fields defined for Dynpro {scrDynpro}.
+          </div>
+        )}
+
+        {scrFields.map((field, fIdx) => {
           const fKey = getFieldKey(field, fIdx);
-          const compositeKey = `${safeIdx}::${fKey}`;
+          const compositeKey = `${sIdx}::${fKey}`;
           const fType = (field.type || 'input').toLowerCase();
           const val = fieldValues[compositeKey] ?? '';
           const isMissing = Boolean(missingFields[compositeKey]);
@@ -782,7 +869,7 @@ export default function RfTerminalRenderer({
                 <select
                   id={compositeKey}
                   value={val}
-                  onChange={(e) => handleFieldChange(fKey, e.target.value)}
+                  onChange={(e) => handleFieldChange(fKey, e.target.value, sIdx)}
                   style={{
                     flex: 1,
                     padding: theme.isClassic ? '4px 6px' : '7px 10px',
@@ -831,7 +918,7 @@ export default function RfTerminalRenderer({
                       id={compositeKey}
                       type="text"
                       value={val}
-                      onChange={(e) => handleFieldChange(fKey, e.target.value)}
+                      onChange={(e) => handleFieldChange(fKey, e.target.value, sIdx)}
                       placeholder={field.placeholder || (isScan ? 'Scan barcode or type...' : 'Enter value...')}
                       style={{
                         width: '100%',
@@ -848,7 +935,10 @@ export default function RfTerminalRenderer({
                   {isScan && (
                     <button
                       type="button"
-                      onClick={() => handleScanFill(field, fKey)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleScanFill(field, fKey, sIdx);
+                      }}
                       title="Simulate barcode scan"
                       style={{
                         padding: theme.isSignatureRf ? '4px 9px' : theme.isClassic ? '4px 7px' : '6px 9px',
@@ -868,7 +958,7 @@ export default function RfTerminalRenderer({
                         flexShrink: 0,
                       }}
                     >
-                      {theme.isSignatureRf ? '⚡ Scan' : '⚡ Scan'}
+                      ⚡ Scan
                     </button>
                   )}
                 </div>
@@ -878,7 +968,7 @@ export default function RfTerminalRenderer({
         })}
 
         {/* Inline SAP Exception Code Picker */}
-        {exceptionOpen && exceptionCodes.length > 0 && (
+        {sIdx === safeIdx && exceptionOpen && scrEx.length > 0 && (
           <div
             style={{
               marginTop: '4px',
@@ -957,18 +1047,21 @@ export default function RfTerminalRenderer({
           flexWrap: theme.isSignatureRf ? 'wrap' : undefined,
           gridTemplateColumns: theme.isSignatureRf
             ? undefined
-            : `repeat(${Math.min(Math.max(activeButtons.length, 1), 4)}, minmax(0, 1fr))`,
+            : `repeat(${Math.min(Math.max(scrButtons.length, 1), 4)}, minmax(0, 1fr))`,
           gap: '6px',
         }}
       >
-        {activeButtons.slice(0, 4).map((btn, bIdx) => {
+        {scrButtons.slice(0, 4).map((btn, bIdx) => {
           const isPrimary = (btn.action || '').toLowerCase() === 'next';
           const isClassic = theme.isClassic;
           return (
             <button
               key={`${btn.key || bIdx}_${btn.label || ''}`}
               type="button"
-              onClick={() => handleButtonAction(btn)}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleButtonAction(btn, sIdx);
+              }}
               style={{
                 padding: theme.isSignatureRf ? '4px 10px' : isClassic ? '6px 4px' : '8px 6px',
                 fontFamily: theme.fontFamily,
@@ -1018,6 +1111,7 @@ export default function RfTerminalRenderer({
       </div>
     </div>
   );
+  };
 
   return (
     <div
@@ -1046,6 +1140,50 @@ export default function RfTerminalRenderer({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {/* Flow vs Single Screen Toggle */}
+          <div
+            style={{
+              display: 'inline-flex',
+              padding: '2px',
+              backgroundColor: theme.isDark ? '#12171C' : '#E2E8F0',
+              borderRadius: '8px',
+              border: `1px solid ${theme.border}`,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('flow')}
+              style={{
+                padding: '5px 10px',
+                fontSize: '11.5px',
+                fontWeight: 600,
+                border: 'none',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                backgroundColor: viewMode === 'flow' ? theme.highlight : 'transparent',
+                color: viewMode === 'flow' ? theme.highlightText : theme.text,
+              }}
+            >
+              Side-by-Side Flow ({screens.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('single')}
+              style={{
+                padding: '5px 10px',
+                fontSize: '11.5px',
+                fontWeight: 600,
+                border: 'none',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                backgroundColor: viewMode === 'single' ? theme.highlight : 'transparent',
+                color: viewMode === 'single' ? theme.highlightText : theme.text,
+              }}
+            >
+              Single Screen
+            </button>
+          </div>
+
           {/* Device Shell Toggle */}
           <div
             style={{
@@ -1153,16 +1291,82 @@ export default function RfTerminalRenderer({
         })}
       </div>
 
-      {/* Main Layout: Terminal + Collapsible DDIC & Flow Inspector */}
+      {/* Main Layout: Side-by-Side Sequence OR Single Terminal + Collapsible DDIC Inspector */}
       <div
         style={{
           display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'flex-start',
-          justifyContent: 'center',
-          gap: '18px',
+          flexDirection: 'column',
+          gap: '16px',
         }}
       >
+        {viewMode === 'flow' ? (
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'flex-start',
+              alignItems: 'flex-start',
+              gap: '12px',
+              padding: '4px 2px 10px 2px',
+            }}
+          >
+            {screens.map((scr, idx) => (
+              <React.Fragment key={`${scr.id || idx}_flow`}>
+                <div
+                  style={{
+                    width: '275px',
+                    minWidth: '255px',
+                    flexShrink: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      color: idx === safeIdx ? theme.highlight : theme.mutedText,
+                      padding: '0 2px',
+                    }}
+                  >
+                    <span>Step {idx + 1}: {scr.screenTitle || scr.title || `Dynpro ${scr.dynpro || ''}`}</span>
+                    <span>#{scr.dynpro || `0${idx + 1}00`}</span>
+                  </div>
+                  {renderScreenContent(scr, idx)}
+                </div>
+                {idx < screens.length - 1 && (
+                  <div
+                    style={{
+                      alignSelf: 'center',
+                      fontSize: '18px',
+                      fontWeight: 800,
+                      color: theme.highlight,
+                      padding: '0 2px',
+                      flexShrink: 0,
+                      userSelect: 'none',
+                    }}
+                    title="Next screen in sequence"
+                  >
+                    →
+                  </div>
+                )}
+              </React.Fragment>
+            ))}
+          </div>
+        ) : (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'flex-start',
+            justifyContent: 'center',
+            gap: '18px',
+          }}
+        >
         {/* Terminal Preview */}
         <div
           style={{
@@ -1258,9 +1462,11 @@ export default function RfTerminalRenderer({
               </div>
             </div>
           ) : (
-            renderScreenContent()
+            renderScreenContent(activeScreen, safeIdx)
           )}
         </div>
+        </div>
+        )}
 
         {/* Collapsible DDIC & Flow Inspector */}
         <div

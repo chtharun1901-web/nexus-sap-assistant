@@ -697,9 +697,7 @@ export default function SapScreenDesigner({ onNavigate }) {
             {resolvedMode === "rf" && (
               <div
                 style={{
-                  display: "flex",
-                  justifyContent: "center",
-                  alignItems: "flex-start",
+                  width: "100%",
                   padding: "8px 0",
                 }}
               >

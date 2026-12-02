@@ -23,7 +23,6 @@ import ProjectDetailView from "./views/ProjectDetailView.jsx";
 import ProjectSearchModal from "./components/ProjectSearchModal.jsx";
 import ImageLightbox from "./components/ImageLightbox.jsx";
 import ClaudeArtifactSidecar from "./components/ClaudeArtifactSidecar.jsx";
-import LiveAgentSwarmOverlay from "./components/testing/LiveAgentSwarmOverlay.jsx";
 import ToastContainer from "./components/ToastContainer.jsx";
 import "./styles/theme.css";
 
@@ -105,7 +104,7 @@ export default function App() {
         creditsUsed: 288,
         tokens: { prompt: 760, completion: 2120, total: 2880 },
         timeWorkedMs: 14500,
-        model: "gemini-3.5-flash-lite",
+        model: "gemini-4-hydrogen",
         conversationId: activeSessionId,
         subagents: [
           {
@@ -620,9 +619,6 @@ export default function App() {
 
       {/* Global Fullscreen Image Lightbox with Zoom, Pan, Copy & Download */}
       <ImageLightbox />
-
-      {/* 24-Cursor Live Autonomous Multi-Agent Testing Swarm Overlay */}
-      <LiveAgentSwarmOverlay active={true} />
 
       {/* Floating Linear/Sonner-style Toast Notifications */}
       <ToastContainer />
