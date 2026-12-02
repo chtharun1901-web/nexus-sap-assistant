@@ -400,6 +400,7 @@ Guidelines:
 }
 
 module.exports = {
+  callGeminiJson,
   generateConversationSummary,
   generateFollowUpSuggestions,
   generateSapQuiz,

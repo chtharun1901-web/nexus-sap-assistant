@@ -22,6 +22,7 @@ const { buildDeterministicScenarioModel, runWmsModelBattleStream } = require('./
 const { generateGroundedSapFallback } = require('./services/NexusGroundedFallbackEngine.js');
 const NexusAnswerEngine = require('./services/NexusAnswerEngine.js');
 const { cleanHistoryHallucinations } = require('./services/VerifiedSapObjectRegistry.js');
+const ScreenDesignerEngine = require('./services/ScreenDesignerEngine.js');
 
 // ── Model Constants & Runtime Health Cooldowns ────────────────────────────
 const DEFAULT_MODEL = 'gemini-4-hydrogen';
@@ -4304,6 +4305,31 @@ ${context ? '\nAdditional Context:\n' + context : ''}`;
         return jsonRes(200, result);
       } catch (e) {
         console.error('[SAP Agent API] Action execution error:', e.message);
+        return jsonRes(500, { ok: false, error: e.message });
+      }
+    });
+  }
+
+  // ── SAP RF & Website Screen Designer Engine ───────────────────────────────
+  if (req.method === 'POST' && pathname === '/api/screen-designer/generate') {
+    return parseBody(async (err, body) => {
+      if (err) return jsonRes(400, { ok: false, error: 'Invalid JSON body' });
+      const { prompt, mode, rfProfile, sapTheme } = body || {};
+      if (!prompt || !String(prompt).trim()) {
+        return jsonRes(400, { ok: false, error: 'prompt is required' });
+      }
+      try {
+        const apiKey = API_KEY || loadKey();
+        const result = await ScreenDesignerEngine.generateScreenDesign({
+          prompt,
+          mode,
+          rfProfile,
+          sapTheme,
+          apiKey
+        });
+        return jsonRes(200, result);
+      } catch (e) {
+        console.error('[Screen Designer API] Generation error:', e.message);
         return jsonRes(500, { ok: false, error: e.message });
       }
     });
