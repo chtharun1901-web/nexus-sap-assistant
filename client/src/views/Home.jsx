@@ -2,37 +2,50 @@ import { useState, useEffect } from "react";
 import { api } from "../api.js";
 import { useAuth } from "../App.jsx";
 
-const P = {
-  background: "var(--bg-main)",
-  color: "var(--text-primary)",
-  height: "100%",
-  overflowY: "auto",
-  padding: "32px 40px 60px"
-};
-const CARD = {
-  background: "var(--bg-card)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 10,
-  padding: "20px 24px"
-};
-
 const SUGGESTED_TOPICS = [
   { label: "SMQ2 Queue Jam", query: "SMQ2" },
   { label: "Production Material Request (PMR)", query: "PMR" },
   { label: "bgRFC vs qRFC", query: "bgRFC" },
   { label: "Production Supply Area (PSA)", query: "PSA" },
   { label: "OSS Note 2871625", query: "2871625" },
-  { label: "Staging Bins", query: "staging" }
+  { label: "Staging Bins", query: "staging" },
+];
+
+const QUICK_STUDIOS = [
+  {
+    id: "workspace",
+    icon: "💬",
+    title: "AI Copilot Workspace",
+    desc: "Grounded SAP Q&A, OSS citations & triage",
+  },
+  {
+    id: "screen-designer",
+    icon: "🖥️",
+    title: "SAP RF & Web Studio",
+    desc: "Prompt-first /SCWM/RFUI & Fiori UI flows",
+  },
+  {
+    id: "scenario-studio",
+    icon: "🧪",
+    title: "Scenario Battle Studio",
+    desc: "2-model test matrix & color-coded Excel",
+  },
+  {
+    id: "cases",
+    icon: "📂",
+    title: "Incidents & Runbooks",
+    desc: "Active SAP cases & verified playbooks",
+  },
 ];
 
 const CATEGORY_STYLES = {
   "Official SAP Help": { bg: "var(--blue-light)", border: "var(--blue-border)", text: "var(--blue-text)" },
   "Official SAP OSS Note": { bg: "var(--green-light)", border: "var(--green-border)", text: "var(--green-text)" },
-  "Investigation": { bg: "var(--amber-light)", border: "var(--amber-border)", text: "var(--amber-text)" },
-  "Template": { bg: "rgba(255,85,0,0.12)", border: "rgba(255,85,0,0.3)", text: "var(--orange)" },
-  "Conversation": { bg: "rgba(6,182,212,0.1)", border: "rgba(6,182,212,0.3)", text: "var(--cyan)" },
-  "Document": { bg: "var(--green-light)", border: "var(--green-border)", text: "var(--green-text)" },
-  "Knowledge": { bg: "var(--amber-light)", border: "var(--amber-border)", text: "var(--amber-text)" },
+  Investigation: { bg: "var(--amber-light)", border: "var(--amber-border)", text: "var(--amber-text)" },
+  Template: { bg: "rgba(212,98,43,0.1)", border: "rgba(212,98,43,0.28)", text: "#B84D19" },
+  Conversation: { bg: "rgba(6,182,212,0.1)", border: "rgba(6,182,212,0.28)", text: "#0E7490" },
+  Document: { bg: "var(--green-light)", border: "var(--green-border)", text: "var(--green-text)" },
+  Knowledge: { bg: "var(--amber-light)", border: "var(--amber-border)", text: "var(--amber-text)" },
 };
 
 export default function Home({ onNavigate }) {
@@ -40,7 +53,6 @@ export default function Home({ onNavigate }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [stats, setStats] = useState({});
   const [convs, setConvs] = useState([]);
   const [templates, setTemplates] = useState([]);
   const [investigations, setInvestigations] = useState([]);
@@ -48,7 +60,6 @@ export default function Home({ onNavigate }) {
   const [invSearch, setInvSearch] = useState("");
 
   useEffect(() => {
-    api.homeSummary().then((d) => setStats(d.summary || {})).catch(() => {});
     api.getConversations().then((d) => setConvs(d.conversations || [])).catch(() => {});
     api.getTemplates().then((d) => setTemplates(d.templates || [])).catch(() => {});
     api.getInvestigations().then((d) => setInvestigations(d.investigations || [])).catch(() => {});
@@ -75,7 +86,6 @@ export default function Home({ onNavigate }) {
   };
 
   const handlePillClick = (item) => {
-    // Navigate straight to workspace with that topic generated!
     if (onNavigate) {
       onNavigate("workspace", item.query || item.label);
     }
@@ -96,579 +106,627 @@ export default function Home({ onNavigate }) {
     ? results.results.all
     : [];
 
+  const firstName = user?.display_name?.split(" ")[0] || "there";
+
   return (
-    <div style={P}>
-      <div style={{ maxWidth: 1080, margin: "0 auto" }}>
-        {/* Hero Banner */}
-        <div
+    <div
+      style={{
+        background: "var(--bg-main, #FAF9F5)",
+        color: "var(--text-primary, #1C1917)",
+        height: "100%",
+        overflowY: "auto",
+        padding: "36px 32px 64px",
+      }}
+    >
+      <div style={{ maxWidth: 940, margin: "0 auto" }}>
+        {/* Clean, Light Editorial Greeting Header */}
+        <header
           id="tour-hero-banner"
           style={{
-            background: "linear-gradient(135deg,#1C1917 0%,#292524 100%)",
-            border: "1px solid rgba(255,85,0,0.35)",
-            borderRadius: 12,
-            padding: "26px 30px",
-            color: "#EDEDED",
-            marginBottom: 24,
             display: "flex",
             justifyContent: "space-between",
-            alignItems: "center",
+            alignItems: "flex-end",
             flexWrap: "wrap",
-            gap: 16
+            gap: 16,
+            marginBottom: 24,
           }}
         >
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 8,
+                fontSize: 11.5,
+                color: "var(--text-muted, #6B6760)",
+                marginBottom: 8,
+              }}
+            >
               <span
                 style={{
-                  background: "rgba(255,85,0,0.2)",
-                  color: "#FF9966",
-                  border: "1px solid rgba(255,85,0,0.4)",
+                  background: "rgba(212, 98, 43, 0.1)",
+                  color: "#B84D19",
                   padding: "2px 8px",
-                  borderRadius: 4,
-                  fontSize: 11,
-                  fontWeight: 700,
-                  fontFamily: "var(--font-mono)"
+                  borderRadius: 999,
+                  fontWeight: 600,
                 }}
               >
                 {user?.role || "SAP Consultant"}
               </span>
-              <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "#A1A1AA" }}>
-                S/4HANA 2023 FPS02 · Plant 1000
-              </span>
+              <span>S/4HANA 2023 FPS02 · Plant 1000</span>
+              <span>·</span>
+              <span style={{ color: "#15803D", fontWeight: 600 }}>Read-Only Safe</span>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 8 }}>
-              <img 
-                src="/nexus-logo.jpg" 
-                alt="Nexus Logo" 
-                style={{ width: 40, height: 40, borderRadius: 8, objectFit: "cover", boxShadow: "0 2px 8px rgba(0,0,0,0.3)" }} 
+
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <img
+                src="/nexus-logo.jpg"
+                alt="Nexus Logo"
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 7,
+                  objectFit: "cover",
+                  border: "1px solid var(--border-subtle, rgba(0,0,0,0.08))",
+                }}
               />
-              <h1 style={{ fontSize: 22, fontWeight: 800, color: "#fff", margin: 0 }}>
-                {greeting()}, {user?.display_name?.split(" ")[0] || "SAP Specialist"}
+              <h1
+                style={{
+                  fontSize: 26,
+                  fontWeight: 700,
+                  letterSpacing: "-0.02em",
+                  color: "var(--text-primary, #1C1917)",
+                  margin: 0,
+                }}
+              >
+                {greeting()}, {firstName}
               </h1>
             </div>
-            <p style={{ fontSize: 13, color: "#A1A1AA", lineHeight: 1.5, maxWidth: 620 }}>
-              Personalized enterprise workspace for root-cause diagnostics, queue monitoring, verified knowledge curation, and grounded reasoning.
-            </p>
           </div>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <button
+              type="button"
               onClick={() => onNavigate && onNavigate("workspace", "SMQ2 Queue Jam")}
-              className="btn-primary"
-              style={{ display: "flex", alignItems: "center", gap: 6 }}
+              style={{
+                padding: "7px 14px",
+                borderRadius: 8,
+                border: "none",
+                background: "#D4622B",
+                color: "#FFFFFF",
+                fontSize: 12.5,
+                fontWeight: 600,
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+              }}
             >
               <span>⚡ Active Case: NX-2025-0847</span>
             </button>
             <button
-              onClick={() => onNavigate && onNavigate("cases")}
-              className="btn-secondary"
-              style={{ borderColor: "rgba(255,255,255,0.2)", color: "#EDEDED" }}
-            >
-              📂 Incidents
-            </button>
-          </div>
-        </div>
-
-        {/* Stats Strip */}
-        <div id="tour-stats-row" style={{ display: "flex", gap: 12, marginBottom: 24, flexWrap: "wrap" }}>
-          {[
-            { n: investigations.length, l: "Investigations" },
-            { n: convs.length, l: "Sessions" },
-            { n: templates.length || 10, l: "Playbooks" },
-            { n: "Read-Only", l: "Trust Mode", g: true }
-          ].map((s) => (
-            <div
-              key={s.l}
+              type="button"
+              onClick={() => onNavigate && onNavigate("workspace")}
               style={{
-                background: "var(--bg-card)",
-                border: "1px solid var(--border-subtle)",
+                padding: "7px 14px",
                 borderRadius: 8,
-                padding: "14px 20px",
-                flex: 1,
-                minWidth: 120,
-                textAlign: "center"
+                border: "1px solid var(--border-subtle, rgba(0,0,0,0.12))",
+                background: "var(--bg-card, #FFFFFF)",
+                color: "var(--text-primary, #1C1917)",
+                fontSize: 12.5,
+                fontWeight: 600,
+                cursor: "pointer",
               }}
             >
-              <div
-                style={{
-                  fontSize: 22,
-                  fontWeight: 800,
-                  color: s.g ? "var(--green-text)" : "var(--orange)",
-                  fontFamily: "var(--font-mono)"
-                }}
-              >
-                {s.n}
-              </div>
-              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>{s.l}</div>
-            </div>
-          ))}
-        </div>
-
-        {/* Omni Search Box */}
-        <div id="tour-search-card" style={{ ...CARD, marginBottom: 24 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-            <h2 style={{ fontSize: 15, fontWeight: 800, color: "var(--text-primary)" }}>
-              Search Nexus Enterprise Knowledge
-            </h2>
-            <span style={{ fontSize: 11, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-              Official Help · OSS Notes · Runbooks · Playbooks
-            </span>
+              New Chat →
+            </button>
           </div>
+        </header>
 
-          <form onSubmit={handleSearchSubmit} style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+        {/* Airy Command Search Bar */}
+        <section
+          id="tour-search-card"
+          style={{
+            background: "var(--bg-card, #FFFFFF)",
+            border: "1px solid var(--border-subtle, rgba(0,0,0,0.1))",
+            borderRadius: 14,
+            padding: "14px 16px",
+            boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
+            marginBottom: 20,
+          }}
+        >
+          <form onSubmit={handleSearchSubmit} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 15, color: "var(--text-muted, #6B6760)", paddingLeft: 4 }}>🔍</span>
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search topics (e.g. SMQ2, PMR, bgRFC, OSS 2871625, production staging)..."
+              placeholder="Search SAP Help, OSS Notes, SMQ2, PMR, tables — or jump straight into Workspace..."
               style={{
                 flex: 1,
-                background: "var(--bg-surface)",
-                border: "1px solid var(--border-subtle)",
-                borderRadius: 8,
-                padding: "10px 16px",
-                fontSize: 13.5,
-                color: "var(--text-primary)",
-                outline: "none"
+                border: "none",
+                background: "transparent",
+                padding: "8px 6px",
+                fontSize: 14,
+                color: "var(--text-primary, #1C1917)",
+                outline: "none",
               }}
             />
-            <button
-              type="submit"
-              disabled={loading}
-              className="btn-primary"
-              style={{ padding: "10px 24px", fontSize: 13.5, whiteSpace: "nowrap" }}
-            >
-              {loading ? "Searching..." : "Search"}
-            </button>
             {query && (
               <button
                 type="button"
                 onClick={() => onNavigate && onNavigate("workspace", query)}
-                className="btn-secondary"
-                style={{ padding: "10px 16px", color: "var(--orange)", borderColor: "var(--orange)", fontWeight: 600, whiteSpace: "nowrap" }}
-                title="Generate and open in Investigation Workspace"
+                style={{
+                  padding: "7px 12px",
+                  borderRadius: 8,
+                  border: "1px solid rgba(212,98,43,0.3)",
+                  background: "rgba(212,98,43,0.08)",
+                  color: "#B84D19",
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
               >
-                ⚡ Open in Workspace →
+                Ask in Chat →
               </button>
             )}
+            <button
+              type="submit"
+              disabled={loading}
+              style={{
+                padding: "8px 18px",
+                borderRadius: 8,
+                border: "none",
+                background: "#1C1917",
+                color: "#FFFFFF",
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: loading ? "wait" : "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {loading ? "Searching..." : "Search"}
+            </button>
           </form>
 
-          {/* Quick topic suggestion pills */}
-          <div id="tour-quick-topics" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>Quick Topics:</span>
+          <div
+            id="tour-quick-topics"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              flexWrap: "wrap",
+              marginTop: 10,
+              paddingTop: 10,
+              borderTop: "1px solid var(--border-subtle, rgba(0,0,0,0.06))",
+            }}
+          >
+            <span style={{ fontSize: 11, color: "var(--text-muted, #6B6760)", fontWeight: 600 }}>
+              Quick Topics:
+            </span>
             {SUGGESTED_TOPICS.map((topic) => (
               <button
                 key={topic.label}
                 type="button"
                 onClick={() => handlePillClick(topic)}
                 style={{
-                  background: "var(--bg-surface)",
-                  border: "1px solid var(--border-subtle)",
-                  borderRadius: 9999,
-                  padding: "4px 12px",
+                  background: "var(--bg-surface, #FAF8F5)",
+                  border: "1px solid var(--border-subtle, rgba(0,0,0,0.08))",
+                  borderRadius: 999,
+                  padding: "3px 10px",
                   fontSize: 11.5,
-                  color: "var(--text-body)",
+                  color: "var(--text-primary, #1C1917)",
                   cursor: "pointer",
-                  transition: "all 0.15s ease",
                   display: "inline-flex",
                   alignItems: "center",
-                  gap: 4
+                  gap: 4,
                 }}
-                title={`Click to open ${topic.label} in Investigation Workspace`}
+                title={`Open ${topic.label} in Investigation Workspace`}
               >
                 <span>{topic.label}</span>
-                <span style={{ color: "var(--orange)", fontSize: 10 }}>↗</span>
+                <span style={{ color: "#D4622B", fontSize: 10 }}>↗</span>
               </button>
             ))}
           </div>
 
-          {/* Results Area */}
           {results && (
-            <div style={{ marginTop: 20, borderTop: "1px solid var(--border-subtle)", paddingTop: 16 }}>
+            <div
+              style={{
+                marginTop: 14,
+                borderTop: "1px solid var(--border-subtle, rgba(0,0,0,0.08))",
+                paddingTop: 14,
+              }}
+            >
               {results.error && (
-                <div style={{ background: "var(--red-light)", color: "var(--red-text)", padding: "10px 14px", borderRadius: 8, fontSize: 13 }}>
+                <div
+                  style={{
+                    background: "var(--red-light, #FEE2E2)",
+                    color: "var(--red-text, #B91C1C)",
+                    padding: "10px 14px",
+                    borderRadius: 8,
+                    fontSize: 13,
+                  }}
+                >
                   ⚠ {results.error}
                 </div>
               )}
 
               {!results.error && searchItems.length === 0 && (
-                <div style={{ textAlign: "center", padding: "24px 0", color: "var(--text-muted)" }}>
-                  <div style={{ fontSize: 24, marginBottom: 8 }}>🔍</div>
-                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>No exact matches in saved items for "{results.query || query}"</div>
-                  <div style={{ fontSize: 12, marginTop: 4, marginBottom: 12 }}>
-                    Would you like to generate an investigation case for this topic in the Workspace?
+                <div style={{ textAlign: "center", padding: "18px 0", color: "var(--text-muted)" }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+                    No exact matches in saved knowledge for &ldquo;{results.query || query}&rdquo;
                   </div>
                   <button
                     type="button"
                     onClick={() => onNavigate && onNavigate("workspace", results.query || query)}
-                    className="btn-primary"
-                    style={{ padding: "8px 20px" }}
+                    style={{
+                      marginTop: 10,
+                      padding: "7px 16px",
+                      borderRadius: 8,
+                      border: "none",
+                      background: "#D4622B",
+                      color: "#FFFFFF",
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
                   >
-                    ⚡ Generate "{results.query || query}" in Workspace →
+                    ⚡ Ask Nexus in Workspace →
                   </button>
                 </div>
               )}
 
               {!results.error && searchItems.length > 0 && (
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: "var(--text-muted)", fontFamily: "var(--font-mono)", textTransform: "uppercase" }}>
-                      Found {searchItems.length} Result{searchItems.length > 1 ? "s" : ""}
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-muted)" }}>
+                      {searchItems.length} Result{searchItems.length > 1 ? "s" : ""}
                     </span>
                     <button
                       type="button"
                       onClick={() => onNavigate && onNavigate("workspace", query || searchItems[0]?.title)}
-                      style={{ background: "none", border: "none", color: "var(--orange)", fontSize: 12, fontWeight: 700, cursor: "pointer" }}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "#D4622B",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
                     >
-                      ⚡ Open All in Investigation Workspace →
+                      Open in Workspace →
                     </button>
                   </div>
-
-                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                    {searchItems.map((r, i) => {
-                      const catStyle = CATEGORY_STYLES[r.category] || { bg: "var(--bg-surface)", border: "var(--border-subtle)", text: "var(--text-primary)" };
-                      return (
-                        <div
-                          key={r.id || i}
-                          style={{
-                            background: "var(--bg-surface)",
-                            borderRadius: 8,
-                            padding: "14px 18px",
-                            border: "1px solid var(--border-subtle)",
-                            transition: "all 0.15s ease"
-                          }}
-                        >
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 6, flexWrap: "wrap", gap: 8 }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                              <span
-                                style={{
-                                  fontSize: 10.5,
-                                  fontFamily: "var(--font-mono)",
-                                  fontWeight: 700,
-                                  background: catStyle.bg,
-                                  border: `1px solid ${catStyle.border}`,
-                                  color: catStyle.text,
-                                  padding: "2px 8px",
-                                  borderRadius: 4
-                                }}
-                              >
-                                {r.category || "SAP Knowledge"}
-                              </span>
-                              {r.citationId && (
-                                <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--orange)", fontWeight: 700 }}>
-                                  [{r.citationId}]
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                              {r.url && (
-                                <a
-                                  href={r.url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  style={{ fontSize: 11, color: "var(--blue-text)", textDecoration: "none", fontFamily: "var(--font-mono)" }}
-                                >
-                                  Official Link ↗
-                                </a>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => onNavigate && onNavigate("workspace", r.title || r.citationId || query)}
-                                style={{
-                                  background: "var(--bg-card)",
-                                  border: "1px solid var(--border-subtle)",
-                                  borderRadius: 4,
-                                  padding: "3px 10px",
-                                  fontSize: 11,
-                                  color: "var(--orange)",
-                                  fontWeight: 600,
-                                  cursor: "pointer"
-                                }}
-                              >
-                                Open in Workspace →
-                              </button>
-                            </div>
-                          </div>
-
-                          <div style={{ fontSize: 14, fontWeight: 700, color: "var(--text-primary)", marginBottom: 6 }}>
+                  {searchItems.map((r, i) => {
+                    const catStyle = CATEGORY_STYLES[r.category] || {
+                      bg: "var(--bg-surface, #FAF8F5)",
+                      border: "var(--border-subtle, rgba(0,0,0,0.08))",
+                      text: "var(--text-primary)",
+                    };
+                    return (
+                      <div
+                        key={r.id || i}
+                        onClick={() => onNavigate && onNavigate("workspace", r.title || query)}
+                        style={{
+                          background: "var(--bg-surface, #FAF8F5)",
+                          borderRadius: 8,
+                          padding: "10px 14px",
+                          border: "1px solid var(--border-subtle, rgba(0,0,0,0.08))",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                              background: catStyle.bg,
+                              border: `1px solid ${catStyle.border}`,
+                              color: catStyle.text,
+                              padding: "1px 7px",
+                              borderRadius: 4,
+                            }}
+                          >
+                            {r.category || "SAP Knowledge"}
+                          </span>
+                          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>
                             {r.title}
-                          </div>
-
-                          <div style={{ fontSize: 12.5, color: "var(--text-body)", lineHeight: 1.6 }}>
-                            {r.excerpt}
-                          </div>
-
-                          {r.provenance && (
-                            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 8, fontFamily: "var(--font-mono)" }}>
-                              Source: {r.provenance}
-                            </div>
-                          )}
+                          </span>
                         </div>
-                      );
-                    })}
-                  </div>
+                        {(r.summary || r.snippet) && (
+                          <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.45 }}>
+                            {r.summary || r.snippet}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
           )}
-        </div>
+        </section>
 
-        {/* Bottom Split: Recent Investigations & Conversations */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
-          {/* Card 1: Investigations */}
-          <div style={{ ...CARD, display: "flex", flexDirection: "column" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+        {/* Lightweight Studio Launchers */}
+        <section
+          id="tour-stats-row"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+            gap: 10,
+            marginBottom: 20,
+          }}
+        >
+          {QUICK_STUDIOS.map((st) => (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() => onNavigate && onNavigate(st.id)}
+              style={{
+                textAlign: "left",
+                background: "var(--bg-card, #FFFFFF)",
+                border: "1px solid var(--border-subtle, rgba(0,0,0,0.08))",
+                borderRadius: 10,
+                padding: "12px 14px",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 10,
+                transition: "border-color 0.15s ease, transform 0.15s ease",
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.borderColor = "rgba(212,98,43,0.45)";
+                e.currentTarget.style.transform = "translateY(-1px)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.borderColor = "var(--border-subtle, rgba(0,0,0,0.08))";
+                e.currentTarget.style.transform = "none";
+              }}
+            >
+              <span style={{ fontSize: 18, lineHeight: 1.2 }}>{st.icon}</span>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary, #1C1917)" }}>
+                  {st.title}
+                </div>
+                <div style={{ fontSize: 11.5, color: "var(--text-muted, #6B6760)", marginTop: 2, lineHeight: 1.35 }}>
+                  {st.desc}
+                </div>
+              </div>
+            </button>
+          ))}
+        </section>
+
+        {/* Compact 2-Column Activity Strip */}
+        <section
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+            gap: 14,
+          }}
+        >
+          {/* Recent Investigations */}
+          <div
+            style={{
+              background: "var(--bg-card, #FFFFFF)",
+              border: "1px solid var(--border-subtle, rgba(0,0,0,0.08))",
+              borderRadius: 10,
+              padding: "16px 18px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <h2 style={{ fontSize: 14, fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>Recent Investigations</h2>
-                <span style={{ fontSize: 10.5, fontFamily: "var(--font-mono)", fontWeight: 700, background: "var(--bg-surface)", color: "var(--text-muted)", padding: "2px 8px", borderRadius: 12, border: "1px solid var(--border-subtle)" }}>
-                  {investigations.length} cases
+                <h2 style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>
+                  Recent Investigations
+                </h2>
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: "var(--text-muted)",
+                    background: "var(--bg-surface, #FAF8F5)",
+                    padding: "1px 8px",
+                    borderRadius: 999,
+                  }}
+                >
+                  {investigations.length} · {templates.length || 10} playbooks
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate && onNavigate("cases")}
-                style={{ background: "none", border: "none", color: "var(--orange)", fontSize: 11.5, fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "#D4622B",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
               >
-                <span>View all</span>
-                <span>→</span>
+                View all →
               </button>
             </div>
 
-            <div style={{ maxHeight: 340, overflowY: "auto", paddingRight: 4, display: "flex", flexDirection: "column" }}>
+            {investigations.length > 0 && (
+              <input
+                type="text"
+                value={invSearch}
+                onChange={(e) => setInvSearch(e.target.value)}
+                placeholder="Filter cases..."
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  background: "var(--bg-surface, #FAF8F5)",
+                  border: "1px solid var(--border-subtle, rgba(0,0,0,0.08))",
+                  borderRadius: 6,
+                  padding: "6px 10px",
+                  fontSize: 12,
+                  color: "var(--text-primary)",
+                  marginBottom: 8,
+                  outline: "none",
+                }}
+              />
+            )}
+
+            <div style={{ maxHeight: 240, overflowY: "auto" }}>
               {investigations.length === 0 ? (
-                <p style={{ fontSize: 13, color: "var(--text-muted)", margin: "10px 0" }}>No investigations yet.</p>
+                <p style={{ fontSize: 12.5, color: "var(--text-muted)", margin: "6px 0" }}>
+                  No investigations yet. Launch a case or start in Workspace.
+                </p>
               ) : (
-                investigations.map((inv) => (
-                  <div
-                    key={inv.id}
-                    onClick={() => onNavigate && onNavigate("workspace", inv.title || inv.case_id)}
-                    style={{
-                      padding: "9px 10px",
-                      borderBottom: "1px solid var(--border-subtle)",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      cursor: "pointer",
-                      borderRadius: 6,
-                      transition: "all 0.15s ease",
-                      marginBottom: 2
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = "var(--bg-surface)";
-                      e.currentTarget.style.transform = "translateX(2px)";
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = "transparent";
-                      e.currentTarget.style.transform = "none";
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>{inv.title}</div>
-                      <div style={{ fontSize: 11, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-                        {inv.case_id || inv.id?.substring(0, 8)}
-                      </div>
-                    </div>
-                    <span
+                investigations
+                  .filter((inv) => {
+                    if (!invSearch.trim()) return true;
+                    const t = invSearch.toLowerCase();
+                    return (
+                      (inv.title || "").toLowerCase().includes(t) ||
+                      (inv.case_id || "").toLowerCase().includes(t)
+                    );
+                  })
+                  .map((inv) => (
+                    <div
+                      key={inv.id}
+                      onClick={() => onNavigate && onNavigate("workspace", inv.title)}
                       style={{
-                        fontSize: 11,
-                        background: "var(--amber-light)",
-                        color: "var(--amber-text)",
-                        padding: "2px 8px",
-                        borderRadius: 9999,
-                        border: "1px solid var(--amber-border)"
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        padding: "8px 6px",
+                        borderBottom: "1px solid var(--border-subtle, rgba(0,0,0,0.06))",
+                        cursor: "pointer",
                       }}
                     >
-                      {inv.status || "Active"}
-                    </span>
-                  </div>
-                ))
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-primary)" }}>
+                          {inv.title}
+                        </div>
+                        <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                          {inv.case_id} · {inv.sap_module || "SAP"}
+                        </div>
+                      </div>
+                      <span style={{ fontSize: 11, color: "#15803D", fontWeight: 600 }}>
+                        {inv.status || "Active"}
+                      </span>
+                    </div>
+                  ))
               )}
             </div>
           </div>
 
-          {/* Card 2: Recent Conversations with Live Search & Full Scroll List */}
-          <div style={{ ...CARD, display: "flex", flexDirection: "column" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+          {/* Recent Conversations */}
+          <div
+            style={{
+              background: "var(--bg-card, #FFFFFF)",
+              border: "1px solid var(--border-subtle, rgba(0,0,0,0.08))",
+              borderRadius: 10,
+              padding: "16px 18px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <h2 style={{ fontSize: 14, fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>Recent Conversations</h2>
+                <h2 style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>
+                  Recent Conversations
+                </h2>
                 <span
                   style={{
-                    fontSize: 10.5,
-                    fontFamily: "var(--font-mono)",
-                    fontWeight: 700,
-                    background: "rgba(255,85,0,0.12)",
-                    color: "var(--orange)",
-                    padding: "2px 8px",
-                    borderRadius: 12,
-                    border: "1px solid rgba(255,85,0,0.25)"
+                    fontSize: 11,
+                    color: "var(--text-muted)",
+                    background: "var(--bg-surface, #FAF8F5)",
+                    padding: "1px 8px",
+                    borderRadius: 999,
                   }}
                 >
-                  {convSearch ? `${convs.filter(c => (c.title||"").toLowerCase().includes(convSearch.toLowerCase()) || (c.last_message||"").toLowerCase().includes(convSearch.toLowerCase())).length} of ${convs.length}` : `${convs.length} total`}
+                  {convs.length}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate && onNavigate("workspace")}
-                style={{ background: "none", border: "none", color: "var(--orange)", fontSize: 11.5, fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "#D4622B",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
               >
-                <span>Open chat</span>
-                <span>→</span>
+                Open chat →
               </button>
             </div>
 
-            {/* Real-time Search Filter Bar */}
             {convs.length > 0 && (
-              <div style={{ position: "relative", marginBottom: 10 }}>
-                <input
-                  type="text"
-                  value={convSearch}
-                  onChange={(e) => setConvSearch(e.target.value)}
-                  placeholder={`Search ${convs.length} sessions (title, topic, question)... `}
-                  style={{
-                    width: "100%",
-                    background: "var(--bg-surface)",
-                    border: "1px solid var(--border-subtle)",
-                    borderRadius: 6,
-                    padding: "7px 30px 7px 28px",
-                    fontSize: 12.5,
-                    color: "var(--text-primary)",
-                    outline: "none",
-                    boxSizing: "border-box",
-                    transition: "all 0.15s ease"
-                  }}
-                  onFocus={(e) => {
-                    e.currentTarget.style.borderColor = "var(--orange)";
-                    e.currentTarget.style.boxShadow = "0 0 0 1px rgba(255,85,0,0.25)";
-                  }}
-                  onBlur={(e) => {
-                    e.currentTarget.style.borderColor = "var(--border-subtle)";
-                    e.currentTarget.style.boxShadow = "none";
-                  }}
-                />
-                <span
-                  style={{
-                    position: "absolute",
-                    left: 9,
-                    top: "50%",
-                    transform: "translateY(-50%)",
-                    fontSize: 12,
-                    color: "var(--text-muted)",
-                    pointerEvents: "none"
-                  }}
-                >
-                  🔍
-                </span>
-                {convSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setConvSearch("")}
-                    style={{
-                      position: "absolute",
-                      right: 8,
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                      background: "none",
-                      border: "none",
-                      color: "var(--text-muted)",
-                      cursor: "pointer",
-                      fontSize: 12,
-                      padding: 2,
-                      fontWeight: "bold"
-                    }}
-                    title="Clear search"
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
+              <input
+                type="text"
+                value={convSearch}
+                onChange={(e) => setConvSearch(e.target.value)}
+                placeholder="Filter sessions..."
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  background: "var(--bg-surface, #FAF8F5)",
+                  border: "1px solid var(--border-subtle, rgba(0,0,0,0.08))",
+                  borderRadius: 6,
+                  padding: "6px 10px",
+                  fontSize: 12,
+                  color: "var(--text-primary)",
+                  marginBottom: 8,
+                  outline: "none",
+                }}
+              />
             )}
 
-            {/* Scrollable List showing ALL Conversations */}
-            <div
-              style={{
-                maxHeight: 340,
-                overflowY: "auto",
-                paddingRight: 4,
-                display: "flex",
-                flexDirection: "column"
-              }}
-            >
+            <div style={{ maxHeight: 240, overflowY: "auto" }}>
               {convs.length === 0 ? (
-                <p style={{ fontSize: 13, color: "var(--text-muted)", margin: "10px 0" }}>
-                  No conversations yet. Open the Workspace to start chatting.
+                <p style={{ fontSize: 12.5, color: "var(--text-muted)", margin: "6px 0" }}>
+                  No conversations yet. Open Workspace to start chatting.
                 </p>
-              ) : (() => {
-                const filtered = convs.filter(c => {
-                  if (!convSearch.trim()) return true;
-                  const term = convSearch.toLowerCase();
-                  return (c.title || "").toLowerCase().includes(term) || (c.last_message || "").toLowerCase().includes(term);
-                });
-
-                if (filtered.length === 0) {
-                  return (
-                    <div style={{ textAlign: "center", padding: "24px 12px", color: "var(--text-muted)" }}>
-                      <div style={{ fontSize: 13, marginBottom: 8 }}>No sessions match "{convSearch}"</div>
-                      <button
-                        type="button"
-                        onClick={() => setConvSearch("")}
+              ) : (
+                convs
+                  .filter((c) => {
+                    if (!convSearch.trim()) return true;
+                    const t = convSearch.toLowerCase();
+                    return (
+                      (c.title || "").toLowerCase().includes(t) ||
+                      (c.last_message || "").toLowerCase().includes(t)
+                    );
+                  })
+                  .map((c) => (
+                    <div
+                      key={c.id}
+                      onClick={() => onNavigate && onNavigate("workspace", c.title)}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "8px 6px",
+                        borderBottom: "1px solid var(--border-subtle, rgba(0,0,0,0.06))",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <span
                         style={{
-                          background: "var(--bg-surface)",
-                          border: "1px solid var(--border-subtle)",
-                          color: "var(--orange)",
-                          padding: "4px 12px",
-                          borderRadius: 4,
-                          fontSize: 12,
-                          cursor: "pointer",
-                          fontWeight: 600
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          color: "var(--text-primary)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
                         }}
                       >
-                        Clear search
-                      </button>
-                    </div>
-                  );
-                }
-
-                return filtered.map((c) => (
-                  <div
-                    key={c.id}
-                    onClick={() => onNavigate && onNavigate("workspace", c.title)}
-                    style={{
-                      padding: "9px 10px",
-                      borderBottom: "1px solid var(--border-subtle)",
-                      cursor: "pointer",
-                      borderRadius: 6,
-                      transition: "all 0.15s ease",
-                      marginBottom: 2
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = "var(--bg-surface)";
-                      e.currentTarget.style.transform = "translateX(2px)";
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = "transparent";
-                      e.currentTarget.style.transform = "none";
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
-                      <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)", lineHeight: 1.4, flex: 1 }}>
                         {c.title}
-                      </div>
-                      <span style={{ fontSize: 10.5, color: "var(--text-muted)", fontFamily: "var(--font-mono)", whiteSpace: "nowrap", flexShrink: 0 }}>
-                        {new Date(c.updated_at).toLocaleDateString(undefined, { month: "numeric", day: "numeric", year: "numeric" })}
+                      </span>
+                      <span style={{ fontSize: 11, color: "var(--text-muted)", flexShrink: 0 }}>
+                        {new Date(c.updated_at).toLocaleDateString()}
                       </span>
                     </div>
-                    {c.message_count > 0 && (
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
-                        <span style={{ fontSize: 10.5, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-                          💬 {c.message_count} {c.message_count === 1 ? "turn" : "turns"}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                ));
-              })()}
+                  ))
+              )}
             </div>
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );
